@@ -1,0 +1,183 @@
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { Activity, ArrowDownLeft, ArrowLeftRight, ArrowRight, ArrowUpRight, BadgeCheck, Banknote, Check, ChevronDown, CircleHelp, Command, Copy, CreditCard, Fingerprint, Landmark, LoaderCircle, LogOut, Plus, RefreshCw, ShieldCheck, Sparkles, Wallet, X } from "lucide-react";
+import { Account, AccountWithBalance, api, money, User } from "./api";
+
+type Session = { user: User; token: string };
+const SESSION_KEY = "ledger-session";
+const initialSession: Session | null = (() => { try { return JSON.parse(localStorage.getItem(SESSION_KEY) || "null"); } catch { return null; } })();
+
+function App() {
+  const [session, setSession] = useState<Session | null>(initialSession);
+  const [accounts, setAccounts] = useState<AccountWithBalance[]>([]);
+  const [selectedId, setSelectedId] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [loading, setLoading] = useState(Boolean(initialSession));
+  const [authMode, setAuthMode] = useState<"login" | "register">("login");
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const [showCreate, setShowCreate] = useState(false);
+  const [transferOpen, setTransferOpen] = useState(false);
+  const [fundingOpen, setFundingOpen] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const transferAttempt = useRef<{ signature: string; key: string } | null>(null);
+  const fundingAttempt = useRef<{ signature: string; key: string } | null>(null);
+
+  const selected = accounts.find((account) => account._id === selectedId) || accounts[0];
+  const total = useMemo(() => accounts.reduce((sum, account) => sum + account.balance, 0), [accounts]);
+
+  const refreshAccounts = useCallback(async (token: string) => {
+    const { accounts: list } = await api.accounts(token);
+    const detailed = await Promise.all(list.map(async (account) => {
+      const result = await api.balance(token, account._id);
+      return { ...account, balance: result.balance };
+    }));
+    setAccounts(detailed);
+    setSelectedId((current) => detailed.some((account) => account._id === current) ? current : detailed[0]?._id || "");
+  }, []);
+
+  useEffect(() => {
+    if (!session) { setLoading(false); return; }
+    let active = true;
+    api.accounts(session.token).then(({ accounts: list }) => Promise.all(list.map(async (account) => {
+      const result = await api.balance(session.token, account._id);
+      return { ...account, balance: result.balance };
+    }))).then((items) => {
+      if (active) { setAccounts(items); setSelectedId((current) => items.some((item) => item._id === current) ? current : items[0]?._id || ""); }
+    }).catch((reason: Error) => {
+      if (!active) return;
+      setError(reason.message);
+      if (/unauthorized|blacklisted|invalid/i.test(reason.message)) { localStorage.removeItem(SESSION_KEY); setSession(null); }
+    }).finally(() => { if (active) setLoading(false); });
+    return () => { active = false; };
+  }, [session]);
+
+  async function authenticate(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault(); setBusy(true); setError("");
+    const form = new FormData(event.currentTarget);
+    try {
+      const result = authMode === "register"
+        ? await api.register({ name: String(form.get("name")).trim(), email: String(form.get("email")).trim(), password: String(form.get("password")) })
+        : await api.login({ email: String(form.get("email")).trim(), password: String(form.get("password")) });
+      localStorage.setItem(SESSION_KEY, JSON.stringify(result)); setSession(result); setLoading(true);
+    } catch (reason) { setError((reason as Error).message); }
+    finally { setBusy(false); }
+  }
+
+  async function createAccount() {
+    if (!session) return;
+    setBusy(true); setError("");
+    try { await api.createAccount(session.token); await refreshAccounts(session.token); setNotice("Your new INR account is ready."); setShowCreate(false); }
+    catch (reason) { setError((reason as Error).message); }
+    finally { setBusy(false); }
+  }
+
+  async function submitTransfer(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault(); if (!session || !selected) return;
+    setBusy(true); setError(""); setNotice("");
+    const form = new FormData(event.currentTarget);
+    const recipient = String(form.get("recipient")).trim();
+    const amount = Number(form.get("amount"));
+    const signature = JSON.stringify([selected._id, recipient, amount]);
+    if (!transferAttempt.current || transferAttempt.current.signature !== signature) {
+      transferAttempt.current = { signature, key: crypto.randomUUID() };
+    }
+    try {
+      await api.transfer(session.token, {
+        fromAccount: selected._id,
+        toAccount: recipient,
+        amount,
+        idempotencyKey: transferAttempt.current.key,
+      });
+      transferAttempt.current = null;
+      setNotice("Transfer completed successfully."); setTransferOpen(false); event.currentTarget.reset();
+      try { await refreshAccounts(session.token); } catch (reason) { setError(`Transfer completed, but balances could not refresh: ${(reason as Error).message}`); }
+    } catch (reason) { setError((reason as Error).message); }
+    finally { setBusy(false); }
+  }
+
+  async function submitFunding(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!session?.user.systemUser || accounts.length === 0) return;
+    setBusy(true); setError(""); setNotice("");
+    const form = new FormData(event.currentTarget);
+    const toAccount = String(form.get("recipient")).trim();
+    const amount = Number(form.get("amount"));
+    const signature = JSON.stringify([toAccount, amount]);
+    if (!fundingAttempt.current || fundingAttempt.current.signature !== signature) {
+      fundingAttempt.current = { signature, key: crypto.randomUUID() };
+    }
+    try {
+      await api.fundAccount(session.token, { toAccount, amount, idempotencyKey: fundingAttempt.current.key });
+      fundingAttempt.current = null;
+      setNotice("Initial funds sent successfully."); setFundingOpen(false); event.currentTarget.reset();
+      try { await refreshAccounts(session.token); } catch (reason) { setError(`Funding completed, but balances could not refresh: ${(reason as Error).message}`); }
+    } catch (reason) { setError((reason as Error).message); }
+    finally { setBusy(false); }
+  }
+
+  async function logout() {
+    if (session) { try { await api.logout(session.token); } catch { /* Expired sessions can still be cleared locally. */ } }
+    localStorage.removeItem(SESSION_KEY); setSession(null); setAccounts([]); setError(""); setNotice("");
+  }
+
+  async function copyId(id: string) {
+    await navigator.clipboard.writeText(id); setCopied(true); window.setTimeout(() => setCopied(false), 1500);
+  }
+
+  if (!session) return <AuthScreen mode={authMode} setMode={setAuthMode} onSubmit={authenticate} busy={busy} error={error} />;
+
+  return <div className="app-shell">
+    <aside className="sidebar">
+      <a className="brand" href="#home" aria-label="Ledger home"><span className="brand-mark"><Command size={19} strokeWidth={2.4} /></span><span>ledger<span className="brand-dot">.</span></span></a>
+      <div className="workspace-label">WORKSPACE</div>
+      <button className="workspace-switch"><span className="workspace-icon"><Landmark size={16} /></span><span className="workspace-name">Personal</span><ChevronDown size={15} /></button>
+      <div className="nav-label">OVERVIEW</div>
+      <nav className="main-nav"><a className="nav-item active" href="#home"><Activity size={17} />Overview</a><button className="nav-item" onClick={() => setTransferOpen(true)}><ArrowLeftRight size={17} />Transfers<span className="nav-soon">NEW</span></button>{session.user.systemUser && <button className="nav-item" onClick={() => { setError(""); setFundingOpen(true); }}><Banknote size={17} />Fund account</button>}</nav>
+      <div className="sidebar-bottom"><div className="help-card"><div className="help-icon"><CircleHelp size={17} /></div><strong>Need a hand?</strong><span>Your money, carefully tracked.</span><button onClick={() => setNotice("Balances are calculated from your account ledger.")}>Learn how it works <ArrowRight size={13} /></button></div>
+        <button className="profile-button" onClick={logout}><span className="avatar">{session.user.name.slice(0, 1).toUpperCase()}</span><span className="profile-info"><strong>{session.user.name}</strong><small>{session.user.email}</small></span><LogOut size={16} className="logout-icon" /></button></div>
+    </aside>
+
+    <main className="main-content" id="home">
+      <header className="topbar"><div className="breadcrumb">Workspace <span>/</span> <strong>Overview</strong></div><div className="topbar-right"><span className="secure-label"><span></span>Secure session</span><button className="icon-button" title="Refresh balances" onClick={() => refreshAccounts(session.token).catch((reason: Error) => setError(reason.message))}><RefreshCw size={16} /></button><div className="top-avatar">{session.user.name.slice(0, 1).toUpperCase()}</div></div></header>
+
+      <div className="page-content">
+        <section className="welcome-row"><div><div className="eyebrow"><Sparkles size={13} /> YOUR FINANCIAL OVERVIEW</div><h1>Good to see you, {session.user.name.split(" ")[0]}<span className="heading-period">.</span></h1><p>Here’s what’s happening with your money today.</p></div><div className="date-pill"><span className="date-dot"></span>Live account data</div></section>
+        {error && <div className="alert error-alert"><X size={17} /><span>{error}{/timeout|fetch|network/i.test(error) && <small>The hosted API may be waking up. Please try again in a few seconds.</small>}</span><button onClick={() => setError("")} aria-label="Dismiss"><X size={15} /></button></div>}
+        {notice && <div className="alert success-alert"><Check size={17} /><span>{notice}</span><button onClick={() => setNotice("")} aria-label="Dismiss"><X size={15} /></button></div>}
+
+        <section className="summary-grid">
+          <article className="balance-card"><div className="balance-card-top"><div className="card-label light-label">TOTAL BALANCE <span className="info-dot">i</span></div><span className="balance-chip"><span></span> Updated just now</span></div><div className="balance-amount">{loading ? <span className="skeleton amount-skeleton"></span> : money(total)}</div><div className="balance-caption">Across {accounts.length} {accounts.length === 1 ? "account" : "accounts"}</div><div className="balance-graphic" aria-hidden="true"><svg viewBox="0 0 340 92" preserveAspectRatio="none"><defs><linearGradient id="fade" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stopColor="#a8ecc9" stopOpacity=".22"/><stop offset="1" stopColor="#a8ecc9" stopOpacity="0"/></linearGradient></defs><path d="M0 70 C35 66 35 45 72 51 S116 70 149 48 183 53 214 37 254 52 286 28 318 24 340 12 V92 H0 Z" fill="url(#fade)"/><path d="M0 70 C35 66 35 45 72 51 S116 70 149 48 183 53 214 37 254 52 286 28 318 24 340 12" fill="none" stroke="#a8ecc9" strokeWidth="2" opacity=".72"/></svg></div></article>
+          <article className="stat-card"><div className="stat-top"><span className="stat-icon accounts-icon"><Wallet size={17} /></span><span className="stat-kicker">YOUR ACCOUNTS</span><span className="stat-decoration">↗</span></div><div className="stat-number">{loading ? "—" : accounts.length.toString().padStart(2, "0")}</div><div className="stat-bottom"><span className="stat-sub">{accounts.filter((account) => account.status === "ACTIVE").length} active</span><span className="stat-foot-icon"><CreditCard size={14} /></span></div></article>
+          <article className="stat-card"><div className="stat-top"><span className="stat-icon secure-icon"><ShieldCheck size={17} /></span><span className="stat-kicker">LEDGER PROTECTION</span><span className="status-live"><span></span>SECURE</span></div><div className="status-main">Double-entry<br/><span>bookkeeping.</span></div><div className="stat-bottom"><span className="stat-sub">Every transfer balanced</span><BadgeCheck size={15} className="verified-icon" /></div></article>
+        </section>
+
+        <section className="content-grid">
+          <div className="accounts-panel panel"><div className="panel-heading"><div><div className="section-overline">YOUR MONEY</div><h2>Accounts <span className="count-badge">{accounts.length}</span></h2></div><button className="button button-dark button-small" onClick={() => { setError(""); setShowCreate(true); }}><Plus size={15} />Add account</button></div>
+            {loading ? <div className="loading-state"><LoaderCircle className="spin" size={22}/> Gathering your account details…</div> : accounts.length === 0 ? <div className="empty-state"><span className="empty-icon"><Landmark size={22}/></span><strong>Your wallet starts here</strong><p>Create an account to keep your money organized and ready to move.</p><button className="button button-dark" onClick={() => setShowCreate(true)}><Plus size={16}/>Create your first account</button></div> : <div className="account-list">{accounts.map((account, index) => <button className={`account-row ${selected?._id === account._id ? "selected" : ""}`} key={account._id} onClick={() => setSelectedId(account._id)}><span className={`account-symbol symbol-${index % 4}`}><Landmark size={18}/></span><span className="account-meta"><strong>{account.currency} account</strong><small><span className={`account-status ${account.status.toLowerCase()}`}></span>{account.status.toLowerCase()} <span className="meta-separator">·</span> {account._id.slice(-8).toUpperCase()}</small></span><span className="account-balance">{loading ? "—" : money(account.balance, account.currency)}</span><span className="row-chevron"><ArrowRight size={15}/></span></button>)}</div>}
+            {selected && <div className="account-detail"><div className="detail-top"><div><span className="section-overline">SELECTED ACCOUNT</span><h3>{selected.currency} · Personal account</h3></div><button className="copy-id" onClick={() => copyId(selected._id)}>{copied ? <Check size={13}/> : <Copy size={13}/>} {copied ? "Copied" : "Copy account ID"}</button></div><div className="id-value">{selected._id}</div><div className="detail-footer"><span><span className="detail-status-dot"></span>{selected.status === "ACTIVE" ? "Ready to use" : `Account ${selected.status.toLowerCase()}`}</span><span>Balance calculated from ledger</span></div></div>}
+          </div>
+
+          <aside className="transfer-panel"><div className="transfer-head"><div className="transfer-icon"><ArrowUpRight size={18}/></div><span className="transfer-tag">QUICK ACTION</span><button className="more-button" aria-label="Close" onClick={() => setTransferOpen(false)}><span>•••</span></button></div><h2>Move money<br/>with confidence.</h2><p>Send a secure, instant transfer to any active Ledger account.</p><div className="transfer-illustration"><div className="orbit orbit-one"></div><div className="orbit orbit-two"></div><div className="orbit orbit-three"></div><div className="transfer-center"><ArrowLeftRight size={25}/></div><span className="float-icon float-a"><Banknote size={16}/></span><span className="float-icon float-b"><ShieldCheck size={16}/></span><span className="float-icon float-c"><ArrowDownLeft size={15}/></span></div><button className="button button-mint transfer-cta" onClick={() => { setError(""); setTransferOpen(true); }} disabled={!accounts.some((account) => account.status === "ACTIVE")}><span>Start a transfer</span><ArrowRight size={16}/></button><div className="security-note"><Fingerprint size={15}/><span>Protected by secure, double-entry bookkeeping</span></div></aside>
+        </section>
+
+        <footer className="page-footer"><span>© {new Date().getFullYear()} Ledger Financial, Inc.</span><span><span className="footer-pulse"></span>All balances are calculated from immutable ledger entries</span><button onClick={() => setNotice("Ledger keeps an auditable record of credits and debits. Each transfer moves the same amount between accounts.")}>How it works <ArrowRight size={12}/></button></footer>
+      </div>
+    </main>
+
+    {showCreate && <Modal title="Create an account" onClose={() => setShowCreate(false)}><div className="modal-symbol"><Wallet size={21}/></div><h3>A fresh start for your money.</h3><p>Your new personal account will be created in Indian rupees (INR).</p><div className="modal-preview"><span><span className="account-status active"></span> Personal account</span><strong>INR ₹</strong></div><button className="button button-dark modal-submit" onClick={createAccount} disabled={busy}>{busy ? <LoaderCircle className="spin" size={16}/> : <Plus size={16}/>}Create INR account</button></Modal>}
+    {transferOpen && selected && <Modal title="Send a transfer" onClose={() => setTransferOpen(false)} wide><div className="transfer-modal-intro"><div className="modal-symbol mint-symbol"><ArrowUpRight size={21}/></div><div><h3>Send money securely.</h3><p>Transfers are recorded as a balanced pair in your ledger.</p></div></div><form onSubmit={submitTransfer} className="transfer-form"><label>FROM ACCOUNT<div className="input-wrap select-wrap"><Landmark size={16}/><select value={selectedId} onChange={(event) => setSelectedId(event.target.value)}>{accounts.filter((account) => account.status === "ACTIVE").map((account) => <option key={account._id} value={account._id}>{account.currency} · {money(account.balance, account.currency)}</option>)}</select><ChevronDown size={15}/></div></label><label>RECIPIENT ACCOUNT ID<div className="input-wrap"><CreditCard size={16}/><input name="recipient" required minLength={12} placeholder="Paste the recipient’s account ID" autoComplete="off"/></div><small className="field-help">Ask the recipient to share their account ID.</small></label><label>AMOUNT<div className="amount-input input-wrap"><span className="currency-prefix">₹</span><input name="amount" type="number" required min="0.01" step="0.01" max={Math.max(0, selected.balance)} placeholder="0.00"/><span className="currency-suffix">INR</span></div><small className="field-help">Available balance: {money(selected.balance, selected.currency)}</small></label><div className="transfer-disclosure"><ShieldCheck size={16}/><span>Your transfer is protected by an idempotency key and recorded in the ledger.</span></div><div className="modal-actions"><button type="button" className="button button-quiet" onClick={() => setTransferOpen(false)}>Cancel</button><button className="button button-dark" disabled={busy || !selected || selected.balance <= 0}>{busy ? <LoaderCircle className="spin" size={16}/> : <ArrowUpRight size={16}/>}Review and send</button></div></form></Modal>}
+    {fundingOpen && session.user.systemUser && <Modal title="Fund a user account" onClose={() => setFundingOpen(false)} wide><div className="transfer-modal-intro"><div className="modal-symbol mint-symbol"><Banknote size={21}/></div><div><h3>Issue initial funds.</h3><p>This creates the matching system debit and user credit in the ledger.</p></div></div>{accounts.length === 0 ? <div className="funding-empty"><p>Create the system account first. The system account is the source for initial-funds transactions.</p><button className="button button-dark" onClick={async () => { setBusy(true); try { await api.createAccount(session.token); await refreshAccounts(session.token); setNotice("System source account created."); setFundingOpen(false); } catch (reason) { setError((reason as Error).message); } finally { setBusy(false); } }} disabled={busy}>{busy ? <LoaderCircle className="spin" size={16}/> : <Plus size={16}/>}Create system source account</button></div> : <form onSubmit={submitFunding} className="transfer-form"><label>NEW USER ACCOUNT ID<div className="input-wrap"><CreditCard size={16}/><input name="recipient" required minLength={12} placeholder="Paste the new account’s ID" autoComplete="off"/></div><small className="field-help">Create the user account first, then copy its account ID.</small></label><label>INITIAL AMOUNT<div className="amount-input input-wrap"><span className="currency-prefix">₹</span><input name="amount" type="number" required min="0.01" step="0.01" placeholder="0.00"/><span className="currency-suffix">INR</span></div></label><div className="transfer-disclosure"><ShieldCheck size={16}/><span>Only a system-user login can use this endpoint. The backend checks this permission too.</span></div><div className="modal-actions"><button type="button" className="button button-quiet" onClick={() => setFundingOpen(false)}>Cancel</button><button className="button button-dark" disabled={busy}>{busy ? <LoaderCircle className="spin" size={16}/> : <Banknote size={16}/>}Issue initial funds</button></div></form>}</Modal>}
+  </div>;
+}
+
+function AuthScreen({ mode, setMode, onSubmit, busy, error }: { mode: "login" | "register"; setMode: (mode: "login" | "register") => void; onSubmit: (event: FormEvent<HTMLFormElement>) => void; busy: boolean; error: string }) {
+  return <div className="auth-shell"><aside className="auth-story"><a className="brand auth-brand" href="#"><span className="brand-mark"><Command size={19}/></span><span>ledger<span className="brand-dot">.</span></span></a><div className="story-content"><span className="story-pill"><span></span> A clearer view of your money</span><h1>Good money habits<br/>start with a <span>clear view.</span></h1><p>One thoughtful place to see your accounts, understand your balance, and move money with confidence.</p><div className="story-visual"><div className="visual-card"><div className="visual-top"><span>YOUR TOTAL BALANCE</span><span className="visual-eye">•••</span></div><strong>₹ 2,48,500<span>.00</span></strong><div className="visual-chart"><svg viewBox="0 0 400 90" preserveAspectRatio="none"><defs><linearGradient id="authFade" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stopColor="#9ee6be" stopOpacity=".27"/><stop offset="1" stopColor="#9ee6be" stopOpacity="0"/></linearGradient></defs><path d="M0 68 C35 64 48 48 82 56 S127 43 158 50 197 23 226 40 270 56 301 31 342 33 400 12 V90 H0Z" fill="url(#authFade)"/><path d="M0 68 C35 64 48 48 82 56 S127 43 158 50 197 23 226 40 270 56 301 31 342 33 400 12" fill="none" stroke="#9ee6be" strokeWidth="2"/></svg></div><div className="visual-foot"><span><i></i> +12.8% <small>this month</small></span><span className="visual-foot-label">LEDGER VERIFIED <BadgeCheck size={13}/></span></div></div><span className="visual-float float-shield"><ShieldCheck size={19}/></span><span className="visual-float float-wallet"><Wallet size={18}/></span></div></div><div className="story-foot"><span>MADE FOR CLARITY</span><span>SECURE BY DESIGN <span className="tiny-dot">•</span> BUILT ON A REAL LEDGER</span></div></aside>
+    <main className="auth-main"><div className="auth-top-note">{mode === "login" ? "New around here?" : "Already have an account?"}<button onClick={() => setMode(mode === "login" ? "register" : "login")}>{mode === "login" ? "Create an account" : "Sign in"}<ArrowRight size={14}/></button></div><div className="auth-form-container"><div className="auth-icon"><Landmark size={21}/></div><div className="auth-eyebrow">WELCOME TO LEDGER</div><h2>{mode === "login" ? "Welcome back." : "Let’s get you started."}</h2><p className="auth-subtitle">{mode === "login" ? "Sign in to pick up where you left off." : "Create your account to get a clearer view of your money."}</p><form className="auth-form" onSubmit={onSubmit}>{mode === "register" && <label>FULL NAME<div className="input-wrap"><input name="name" required minLength={2} placeholder="How should we call you?" autoComplete="name"/></div></label>}<label>EMAIL ADDRESS<div className="input-wrap"><input name="email" required type="email" placeholder="you@example.com" autoComplete="email"/></div></label><label>PASSWORD<div className="input-wrap"><input name="password" required minLength={8} type="password" placeholder="At least 8 characters" autoComplete={mode === "login" ? "current-password" : "new-password"}/></div></label>{error && <div className="auth-error"><X size={15}/>{error}{/timeout|fetch|network/i.test(error) && <small>Render may be starting the API after a quiet period. Give it a moment, then try again.</small>}</div>}<button type="submit" className="button button-dark auth-submit" disabled={busy}>{busy ? <LoaderCircle className="spin" size={17}/> : <>{mode === "login" ? "Sign in to Ledger" : "Create your account"}<ArrowRight size={16}/></>}</button></form><div className="auth-secure"><ShieldCheck size={15}/><span>Your connection is encrypted and your balance is derived from a verified ledger.</span></div><div className="auth-divider"><span></span> BUILT ON TRANSPARENT BOOKKEEPING <span></span></div></div><div className="auth-bottom"><span>© {new Date().getFullYear()} Ledger Financial, Inc.</span><span>Privacy <i>·</i> Terms</span></div></main></div>;
+}
+
+function Modal({ title, onClose, children, wide = false }: { title: string; onClose: () => void; children: React.ReactNode; wide?: boolean }) {
+  useEffect(() => { const onKey = (event: KeyboardEvent) => { if (event.key === "Escape") onClose(); }; window.addEventListener("keydown", onKey); return () => window.removeEventListener("keydown", onKey); }, [onClose]);
+  return <div className="modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}><section className={`modal-card ${wide ? "modal-wide" : ""}`} role="dialog" aria-modal="true" aria-label={title}><div className="modal-heading"><span>{title}</span><button className="icon-button" onClick={onClose} aria-label="Close"><X size={17}/></button></div>{children}</section></div>;
+}
+
+export default App;
