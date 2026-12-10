@@ -3,6 +3,7 @@ import { Activity, ArrowDownLeft, ArrowLeftRight, ArrowRight, ArrowUpRight, Badg
 import { Account, AccountWithBalance, api, money, User } from "./api";
 
 type Session = { user: User; token: string };
+type AuthMode = "login" | "register" | "forgot" | "reset";
 const SESSION_KEY = "ledger-session";
 const initialSession: Session | null = (() => { try { return JSON.parse(localStorage.getItem(SESSION_KEY) || "null"); } catch { return null; } })();
 
@@ -12,9 +13,11 @@ function App() {
   const [selectedId, setSelectedId] = useState("");
   const [busy, setBusy] = useState(false);
   const [loading, setLoading] = useState(Boolean(initialSession));
-  const [authMode, setAuthMode] = useState<"login" | "register">("login");
+  const [resetToken, setResetToken] = useState(() => new URLSearchParams(window.location.search).get("token") || "");
+  const [authMode, setAuthMode] = useState<AuthMode>(() => new URLSearchParams(window.location.search).has("token") ? "reset" : "login");
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const [authNotice, setAuthNotice] = useState("");
   const [showCreate, setShowCreate] = useState(false);
   const [transferOpen, setTransferOpen] = useState(false);
   const [fundingOpen, setFundingOpen] = useState(false);
@@ -55,10 +58,27 @@ function App() {
     event.preventDefault(); setBusy(true); setError("");
     const form = new FormData(event.currentTarget);
     try {
+      if (authMode === "forgot") {
+        const result = await api.forgotPassword(String(form.get("email")).trim());
+        setAuthNotice(result.message);
+        return;
+      }
+      if (authMode === "reset") {
+        const password = String(form.get("password"));
+        if (password !== String(form.get("confirmPassword"))) {
+          setError("The passwords do not match.");
+          return;
+        }
+        const result = await api.resetPassword({ token: resetToken, password });
+        localStorage.removeItem(SESSION_KEY); setSession(null); setAccounts([]); setResetToken("");
+        window.history.replaceState({}, document.title, window.location.pathname);
+        setAuthMode("login"); setAuthNotice(result.message);
+        return;
+      }
       const result = authMode === "register"
         ? await api.register({ name: String(form.get("name")).trim(), email: String(form.get("email")).trim(), password: String(form.get("password")) })
         : await api.login({ email: String(form.get("email")).trim(), password: String(form.get("password")) });
-      localStorage.setItem(SESSION_KEY, JSON.stringify(result)); setSession(result); setLoading(true);
+      localStorage.setItem(SESSION_KEY, JSON.stringify(result)); setSession(result); setLoading(true); setAuthNotice("");
     } catch (reason) { setError((reason as Error).message); }
     finally { setBusy(false); }
   }
@@ -124,7 +144,7 @@ function App() {
     await navigator.clipboard.writeText(id); setCopied(true); window.setTimeout(() => setCopied(false), 1500);
   }
 
-  if (!session) return <AuthScreen mode={authMode} setMode={setAuthMode} onSubmit={authenticate} busy={busy} error={error} />;
+  if (!session || resetToken) return <AuthScreen mode={authMode} setMode={(mode) => { setAuthMode(mode); setError(""); setAuthNotice(""); }} resetToken={resetToken} onSubmit={authenticate} busy={busy} error={error} notice={authNotice} />;
 
   return <div className="app-shell">
     <aside className="sidebar">
@@ -170,9 +190,11 @@ function App() {
   </div>;
 }
 
-function AuthScreen({ mode, setMode, onSubmit, busy, error }: { mode: "login" | "register"; setMode: (mode: "login" | "register") => void; onSubmit: (event: FormEvent<HTMLFormElement>) => void; busy: boolean; error: string }) {
+function AuthScreen({ mode, setMode, resetToken, onSubmit, busy, error, notice }: { mode: AuthMode; setMode: (mode: AuthMode) => void; resetToken: string; onSubmit: (event: FormEvent<HTMLFormElement>) => void; busy: boolean; error: string; notice: string }) {
+  const title = mode === "login" ? "Welcome back." : mode === "register" ? "Let’s get you started." : mode === "forgot" ? "Reset your password." : "Choose a new password.";
+  const subtitle = mode === "login" ? "Sign in to pick up where you left off." : mode === "register" ? "Create your account to get a clearer view of your money." : mode === "forgot" ? "Enter your account email and we’ll send a secure reset link." : "Choose a new password for your Ledger account.";
   return <div className="auth-shell"><aside className="auth-story"><a className="brand auth-brand" href="#"><span className="brand-mark"><Command size={19}/></span><span>ledger<span className="brand-dot">.</span></span></a><div className="story-content"><span className="story-pill"><span></span> A clearer view of your money</span><h1>Good money habits<br/>start with a <span>clear view.</span></h1><p>One thoughtful place to see your accounts, understand your balance, and move money with confidence.</p><div className="story-visual"><div className="visual-card"><div className="visual-top"><span>YOUR TOTAL BALANCE</span><span className="visual-eye">•••</span></div><strong>₹ 2,48,500<span>.00</span></strong><div className="visual-chart"><svg viewBox="0 0 400 90" preserveAspectRatio="none"><defs><linearGradient id="authFade" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stopColor="#9ee6be" stopOpacity=".27"/><stop offset="1" stopColor="#9ee6be" stopOpacity="0"/></linearGradient></defs><path d="M0 68 C35 64 48 48 82 56 S127 43 158 50 197 23 226 40 270 56 301 31 342 33 400 12 V90 H0Z" fill="url(#authFade)"/><path d="M0 68 C35 64 48 48 82 56 S127 43 158 50 197 23 226 40 270 56 301 31 342 33 400 12" fill="none" stroke="#9ee6be" strokeWidth="2"/></svg></div><div className="visual-foot"><span><i></i> +12.8% <small>this month</small></span><span className="visual-foot-label">LEDGER VERIFIED <BadgeCheck size={13}/></span></div></div><span className="visual-float float-shield"><ShieldCheck size={19}/></span><span className="visual-float float-wallet"><Wallet size={18}/></span></div></div><div className="story-foot"><span>MADE FOR CLARITY</span><span>SECURE BY DESIGN <span className="tiny-dot">•</span> BUILT ON A REAL LEDGER</span></div></aside>
-    <main className="auth-main"><div className="auth-top-note">{mode === "login" ? "New around here?" : "Already have an account?"}<button onClick={() => setMode(mode === "login" ? "register" : "login")}>{mode === "login" ? "Create an account" : "Sign in"}<ArrowRight size={14}/></button></div><div className="auth-form-container"><div className="auth-icon"><Landmark size={21}/></div><div className="auth-eyebrow">WELCOME TO LEDGER</div><h2>{mode === "login" ? "Welcome back." : "Let’s get you started."}</h2><p className="auth-subtitle">{mode === "login" ? "Sign in to pick up where you left off." : "Create your account to get a clearer view of your money."}</p><form className="auth-form" onSubmit={onSubmit}>{mode === "register" && <label>FULL NAME<div className="input-wrap"><input name="name" required minLength={2} placeholder="How should we call you?" autoComplete="name"/></div></label>}<label>EMAIL ADDRESS<div className="input-wrap"><input name="email" required type="email" placeholder="you@example.com" autoComplete="email"/></div></label><label>PASSWORD<div className="input-wrap"><input name="password" required minLength={8} type="password" placeholder="At least 8 characters" autoComplete={mode === "login" ? "current-password" : "new-password"}/></div></label>{error && <div className="auth-error"><X size={15}/>{error}{/timeout|fetch|network/i.test(error) && <small>Render may be starting the API after a quiet period. Give it a moment, then try again.</small>}</div>}<button type="submit" className="button button-dark auth-submit" disabled={busy}>{busy ? <LoaderCircle className="spin" size={17}/> : <>{mode === "login" ? "Sign in to Ledger" : "Create your account"}<ArrowRight size={16}/></>}</button></form><div className="auth-secure"><ShieldCheck size={15}/><span>Your connection is encrypted and your balance is derived from a verified ledger.</span></div><div className="auth-divider"><span></span> BUILT ON TRANSPARENT BOOKKEEPING <span></span></div></div><div className="auth-bottom"><span>© {new Date().getFullYear()} Ledger Financial, Inc.</span><span>Privacy <i>·</i> Terms</span></div></main></div>;
+    <main className="auth-main"><div className="auth-top-note">{mode === "login" || mode === "register" ? <>{mode === "login" ? "New around here?" : "Already have an account?"}<button onClick={() => setMode(mode === "login" ? "register" : "login")}>{mode === "login" ? "Create an account" : "Sign in"}<ArrowRight size={14}/></button></> : <button onClick={() => setMode("login")}><ArrowRight className="back-arrow" size={14}/> Back to sign in</button>}</div><div className="auth-form-container"><div className="auth-icon"><Landmark size={21}/></div><div className="auth-eyebrow">WELCOME TO LEDGER</div><h2>{title}</h2><p className="auth-subtitle">{subtitle}</p><form className="auth-form" onSubmit={onSubmit}>{mode === "register" && <label>FULL NAME<div className="input-wrap"><input name="name" required minLength={2} placeholder="How should we call you?" autoComplete="name"/></div></label>}{mode !== "reset" && <label>EMAIL ADDRESS<div className="input-wrap"><input name="email" required type="email" placeholder="you@example.com" autoComplete="email"/></div></label>}{(mode === "login" || mode === "register" || mode === "reset") && <label>{mode === "reset" ? "NEW PASSWORD" : "PASSWORD"}<div className="input-wrap"><input name="password" required minLength={8} type="password" placeholder="At least 8 characters" autoComplete={mode === "login" ? "current-password" : "new-password"}/></div></label>}{mode === "reset" && <label>CONFIRM NEW PASSWORD<div className="input-wrap"><input name="confirmPassword" required minLength={8} type="password" placeholder="Enter your new password again" autoComplete="new-password"/></div></label>}{mode === "login" && <button type="button" className="forgot-link" onClick={() => setMode("forgot")}>Forgot password?</button>}{mode === "reset" && !resetToken && <div className="auth-error"><X size={15}/>This reset link is incomplete. Request a new password reset link.</div>}{error && <div className="auth-error"><X size={15}/>{error}{/timeout|fetch|network/i.test(error) && <small>The hosted API may be waking up. Give it a moment, then try again.</small>}</div>}{notice && <div className="auth-notice"><Check size={15}/>{notice}</div>}<button type="submit" className="button button-dark auth-submit" disabled={busy || (mode === "reset" && !resetToken)}>{busy ? <LoaderCircle className="spin" size={17}/> : <>{mode === "login" ? "Sign in to Ledger" : mode === "register" ? "Create your account" : mode === "forgot" ? "Send reset link" : "Save new password"}<ArrowRight size={16}/></>}</button></form><div className="auth-secure"><ShieldCheck size={15}/><span>Your connection is encrypted and your balance is derived from a verified ledger.</span></div><div className="auth-divider"><span></span> BUILT ON TRANSPARENT BOOKKEEPING <span></span></div></div><div className="auth-bottom"><span>© {new Date().getFullYear()} Ledger Financial, Inc.</span><span>Privacy <i>·</i> Terms</span></div></main></div>;
 }
 
 function Modal({ title, onClose, children, wide = false }: { title: string; onClose: () => void; children: React.ReactNode; wide?: boolean }) {

@@ -15,6 +15,6 @@ The UI uses the hosted API by default. To use a local API, create `frontend/.env
 
 Deploy `frontend` as a static site with build command `npm run build` and publish directory `dist`. Set `VITE_API_URL` to the public API URL in the frontend hosting settings. Set `FRONTEND_URL` on the API host to the deployed frontend origin (for example, `https://your-ledger-site.example`), then redeploy the API. Multiple frontend origins may be separated by commas.
 
-The frontend supports registration, login, account creation, balance lookup, and transfers. A system-user login also gets a **Fund account** action for issuing initial funds to a newly created account. The backend independently verifies the system-user role for this protected endpoint. If you were already signed in before the role flag was added, sign out and back in after deploying the backend update.
+The frontend supports registration, login, password reset, account creation, balance lookup, and transfers. Password reset emails use the first origin in `FRONTEND_URL`, so set it to your deployed frontend URL in production. Email delivery also requires the Gmail OAuth settings in the backend environment. A system-user login also gets a **Fund account** action for issuing initial funds to a newly created account. The backend independently verifies the system-user role for this protected endpoint. If you were already signed in before the role flag was added, sign out and back in after deploying the backend update.
 
 The API does not yet expose transaction history, so no activity feed is shown.

@@ -278,6 +278,8 @@ Protected routes need a valid token, sent either as the `token` cookie or as `Au
 | GET    | `/`                                      | None        | Health check                             | 200     |
 | POST   | `/api/auth/register`                     | None        | Create a user                            | 201     |
 | POST   | `/api/auth/login`                        | None        | Log in and receive a token               | 200     |
+| POST   | `/api/auth/forgot-password`               | None        | Email a time-limited password reset link  | 200     |
+| POST   | `/api/auth/reset-password`                | None        | Set a new password from a reset token     | 200     |
 | POST   | `/api/auth/logout`                       | User        | Blacklist the current token              | 200     |
 | POST   | `/api/accounts`                          | User        | Create an account for the logged-in user | 201     |
 | GET    | `/api/accounts`                          | User        | List the logged-in user's accounts       | 200     |
@@ -307,6 +309,12 @@ Returns `422` if the email is already registered. A welcome email is sent in the
 ### Login
 
 `POST /api/auth/login` with `{ "email", "password" }`. Returns `200` with the same `user` and `token` shape, and also sets the `token` cookie. The token is valid for 3 days.
+
+### Forgot and reset password
+
+`POST /api/auth/forgot-password` with `{ "email": "alice@example.com" }` sends a reset link when the account exists. The response is the same whether or not the email is registered. Reset links expire after 15 minutes and can only be used once.
+
+`POST /api/auth/reset-password` with `{ "token": "<token from email>", "password": "new-password" }` changes the password and invalidates existing login tokens. The email link uses the first origin in `FRONTEND_URL`.
 
 ### Logout
 
@@ -439,6 +447,7 @@ _Checking the balance of an account you do not own returns `Account not found`._
 | Password storage     | Hashed with bcrypt (10 rounds) in a pre-save hook; the field is excluded from queries by default                                     |
 | Authentication       | JWT signed with `JWT_SECRET`, expires in 3 days                                                                                      |
 | Logout               | Token stored in a blacklist collection; checked on every protected request; TTL index cleans it up                                   |
+| Password reset       | Random single-use token stored only as a SHA-256 hash; expires after 15 minutes; reset invalidates existing JWTs                       |
 | Privilege separation | `systemUser` is immutable, hidden by default and cannot be set through registration; a separate middleware guards system routes      |
 | Authorization        | Transfers must originate from an account owned by the caller; balance lookups only return accounts you own                           |
 | Duplicate requests   | Unique index on `idempotencyKey` plus an explicit lookup before processing                                                           |
@@ -467,13 +476,14 @@ Bank-Transaction-System/
     ├── config/
     │   └── db.js                  # MongoDB connection
     ├── controllers/
-    │   ├── auth.controller.js     # Register, login, logout
+    │   ├── auth.controller.js     # Register, login, password reset, logout
     │   ├── account.controller.js  # Create, list, balance
     │   └── transaction.controller.js  # Transfers and initial funds
     ├── middleware/
     │   └── auth.middleware.js     # authMiddleware and authSystemMiddleware
     ├── models/
     │   ├── user.model.js
+    │   ├── passwordReset.model.js # Hashed, expiring password reset tokens
     │   ├── account.model.js       # Includes getBalance() aggregation
     │   ├── transaction.model.js
     │   ├── ledger.model.js        # Immutable entries
@@ -521,6 +531,7 @@ cp .env.example .env
 | `CLIENT_ID`            | Google OAuth client ID                                                                                                                                    |
 | `CLIENT_SECRET`        | Google OAuth client secret                                                                                                                                |
 | `REFRESH_TOKEN`        | Google OAuth refresh token for the Gmail account                                                                                                          |
+| `FRONTEND_URL`         | Frontend origin used for CORS and password-reset links (for example, `https://your-ledger-site.example`)                                                  |
 | `SYSTEM_USER_PASSWORD` | Password for the one-time system user script                                                                                                              |
 | `PORT`                 | Optional. Defaults to 3000 (Render sets this automatically)                                                                                               |
 

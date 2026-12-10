@@ -26,7 +26,12 @@ async function authMiddleware(req, res, next) {
   }
   try {
     const decoded = jwt.verify(token, process.env.JWT_SECRET); // if verified ,it contained id (bcz we give id as token)
-    const user = await userModel.findById(decoded.userId);
+    const user = await userModel.findById(decoded.userId).select("+tokenVersion");
+    if (!user || (decoded.tokenVersion ?? 0) !== (user.tokenVersion || 0)) {
+      return res.status(401).json({
+        message: "Unauthorized access, token is invalid",
+      });
+    }
 
     req.user = user;
     return next();
@@ -54,7 +59,13 @@ async function authSystemMiddleware(req, res, next) {
   }
   try {
     const decoded = jwt.verify(token, process.env.JWT_SECRET); // if verified ,it contained id (bcz we give id as token)
-    const user = await userModel.findById(decoded.userId).select("+systemUser");
+    const user = await userModel.findById(decoded.userId).select("+systemUser +tokenVersion");
+
+    if (!user || (decoded.tokenVersion ?? 0) !== (user.tokenVersion || 0)) {
+      return res.status(401).json({
+        message: "Unauthorized access, token is invalid",
+      });
+    }
 
     if (!user.systemUser) {
       return res.status(403).json({

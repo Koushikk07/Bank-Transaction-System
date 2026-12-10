@@ -23,6 +23,10 @@ export const api = {
     request<{ user: User; token: string }>("/api/auth/register", undefined, { method: "POST", body: JSON.stringify(input) }),
   login: (input: { email: string; password: string }) =>
     request<{ user: User; token: string }>("/api/auth/login", undefined, { method: "POST", body: JSON.stringify(input) }),
+  forgotPassword: (email: string) =>
+    request<{ message: string }>("/api/auth/forgot-password", undefined, { method: "POST", body: JSON.stringify({ email }) }),
+  resetPassword: (input: { token: string; password: string }) =>
+    request<{ message: string }>("/api/auth/reset-password", undefined, { method: "POST", body: JSON.stringify(input) }),
   logout: (token: string) => request<{ message: string }>("/api/auth/logout", token, { method: "POST" }),
   accounts: (token: string) => request<{ accounts: Account[] }>("/api/accounts", token),
   createAccount: (token: string) => request<{ account: Account }>("/api/accounts", token, { method: "POST" }),

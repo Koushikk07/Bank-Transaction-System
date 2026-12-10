@@ -30,6 +30,11 @@ const userSchema = new mongoose.Schema(
       immutable: true,
       select: false,
     },
+    tokenVersion: {
+      type: Number,
+      default: 0,
+      select: false,
+    },
   },
   {
     timestamps: true,
