@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
-import { Activity, ArrowDownLeft, ArrowLeftRight, ArrowRight, ArrowUpRight, BadgeCheck, Banknote, Check, ChevronDown, CircleHelp, Command, Copy, CreditCard, Fingerprint, Landmark, LoaderCircle, LogOut, Plus, RefreshCw, ShieldCheck, Sparkles, Wallet, X } from "lucide-react";
-import { Account, AccountWithBalance, api, money, User } from "./api";
+import { Activity, ArrowDownLeft, ArrowLeftRight, ArrowRight, ArrowUpRight, BadgeCheck, Banknote, Check, ChevronDown, ChevronLeft, ChevronRight, CircleHelp, Command, Copy, CreditCard, Fingerprint, Landmark, LoaderCircle, LogOut, Plus, RefreshCw, ShieldCheck, Sparkles, Wallet, X } from "lucide-react";
+import { Account, AccountWithBalance, api, money, TransactionHistoryItem, User } from "./api";
 
 type Session = { user: User; token: string };
 type AuthMode = "login" | "register" | "forgot" | "reset";
@@ -22,6 +22,15 @@ function App() {
   const [transferOpen, setTransferOpen] = useState(false);
   const [fundingOpen, setFundingOpen] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [history, setHistory] = useState<TransactionHistoryItem[]>([]);
+  const [historyLoading, setHistoryLoading] = useState(Boolean(initialSession));
+  const [historyPage, setHistoryPage] = useState(1);
+  const [historyPages, setHistoryPages] = useState(0);
+  const [historyTotal, setHistoryTotal] = useState(0);
+  const [historyAccount, setHistoryAccount] = useState("all");
+  const [historyDirection, setHistoryDirection] = useState<"all" | "sent" | "received">("all");
+  const [historyPeriod, setHistoryPeriod] = useState("30");
+  const [historyRefreshKey, setHistoryRefreshKey] = useState(0);
   const transferAttempt = useRef<{ signature: string; key: string } | null>(null);
   const fundingAttempt = useRef<{ signature: string; key: string } | null>(null);
 
@@ -53,6 +62,24 @@ function App() {
     }).finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
   }, [session]);
+
+  useEffect(() => {
+    if (!session) { setHistoryLoading(false); setHistory([]); return; }
+    let active = true;
+    setHistoryLoading(true);
+    const from = historyPeriod === "all" ? undefined : new Date(Date.now() - Number(historyPeriod) * 24 * 60 * 60 * 1000).toISOString();
+    api.history(session.token, {
+      page: historyPage,
+      limit: 6,
+      accountId: historyAccount === "all" ? undefined : historyAccount,
+      direction: historyDirection === "all" ? undefined : historyDirection,
+      from,
+    }).then((result) => {
+      if (active) { setHistory(result.transactions); setHistoryPages(result.pagination.totalPages); setHistoryTotal(result.pagination.total); }
+    }).catch((reason: Error) => { if (active) setError(reason.message); })
+      .finally(() => { if (active) setHistoryLoading(false); });
+    return () => { active = false; };
+  }, [session, historyPage, historyAccount, historyDirection, historyPeriod, historyRefreshKey]);
 
   async function authenticate(event: FormEvent<HTMLFormElement>) {
     event.preventDefault(); setBusy(true); setError("");
@@ -110,6 +137,7 @@ function App() {
       });
       transferAttempt.current = null;
       setNotice("Transfer completed successfully."); setTransferOpen(false); event.currentTarget.reset();
+      setHistoryRefreshKey((current) => current + 1);
       try { await refreshAccounts(session.token); } catch (reason) { setError(`Transfer completed, but balances could not refresh: ${(reason as Error).message}`); }
     } catch (reason) { setError((reason as Error).message); }
     finally { setBusy(false); }
@@ -130,6 +158,7 @@ function App() {
       await api.fundAccount(session.token, { toAccount, amount, idempotencyKey: fundingAttempt.current.key });
       fundingAttempt.current = null;
       setNotice("Initial funds sent successfully."); setFundingOpen(false); event.currentTarget.reset();
+      setHistoryRefreshKey((current) => current + 1);
       try { await refreshAccounts(session.token); } catch (reason) { setError(`Funding completed, but balances could not refresh: ${(reason as Error).message}`); }
     } catch (reason) { setError((reason as Error).message); }
     finally { setBusy(false); }
@@ -180,6 +209,28 @@ function App() {
           <aside className="transfer-panel"><div className="transfer-head"><div className="transfer-icon"><ArrowUpRight size={18}/></div><span className="transfer-tag">QUICK ACTION</span><button className="more-button" aria-label="Close" onClick={() => setTransferOpen(false)}><span>•••</span></button></div><h2>Move money<br/>with confidence.</h2><p>Send a secure, instant transfer to any active Ledger account.</p><div className="transfer-illustration"><div className="orbit orbit-one"></div><div className="orbit orbit-two"></div><div className="orbit orbit-three"></div><div className="transfer-center"><ArrowLeftRight size={25}/></div><span className="float-icon float-a"><Banknote size={16}/></span><span className="float-icon float-b"><ShieldCheck size={16}/></span><span className="float-icon float-c"><ArrowDownLeft size={15}/></span></div><button className="button button-mint transfer-cta" onClick={() => { setError(""); setTransferOpen(true); }} disabled={!accounts.some((account) => account.status === "ACTIVE")}><span>Start a transfer</span><ArrowRight size={16}/></button><div className="security-note"><Fingerprint size={15}/><span>Protected by secure, double-entry bookkeeping</span></div></aside>
         </section>
 
+        <section className="history-panel panel">
+          <div className="history-heading">
+            <div><div className="section-overline">ACCOUNT ACTIVITY</div><h2>Transactions <span className="count-badge">{historyLoading ? "…" : history.length}</span></h2></div>
+            <div className="history-filters">
+              <label><span>ACCOUNT</span><select value={historyAccount} onChange={(event) => { setHistoryAccount(event.target.value); setHistoryPage(1); }}><option value="all">All accounts</option>{accounts.map((account) => <option key={account._id} value={account._id}>{account.currency} · {account._id.slice(-6).toUpperCase()}</option>)}</select></label>
+              <label><span>TYPE</span><select value={historyDirection} onChange={(event) => { setHistoryDirection(event.target.value as "all" | "sent" | "received"); setHistoryPage(1); }}><option value="all">All activity</option><option value="sent">Money sent</option><option value="received">Money received</option></select></label>
+              <label><span>PERIOD</span><select value={historyPeriod} onChange={(event) => { setHistoryPeriod(event.target.value); setHistoryPage(1); }}><option value="30">Last 30 days</option><option value="90">Last 90 days</option><option value="365">Last year</option><option value="all">All time</option></select></label>
+            </div>
+          </div>
+          <div className="history-list">
+            {historyLoading ? <div className="history-empty"><LoaderCircle className="spin" size={18}/> Loading transactions…</div> : history.length === 0 ? <div className="history-empty"><span className="empty-icon"><Activity size={19}/></span><strong>No transactions found</strong><span>Try changing the filters, or your account activity will appear here.</span></div> : history.map((transaction) => <div className="history-row" key={transaction._id}>
+              <span className={`history-icon ${transaction.direction}`}>
+                {transaction.direction === "sent" ? <ArrowUpRight size={17}/> : <ArrowDownLeft size={17}/>}
+              </span>
+              <span className="history-description"><strong>{transaction.direction === "sent" ? "Money sent" : "Money received"}</strong><small>{formatTimestamp(transaction.createdAt)} · {transaction.direction === "sent" ? "To" : "From"} account ···{transaction.counterpartyAccount.slice(-6).toUpperCase()}</small></span>
+              <span className={`transaction-status ${transaction.status.toLowerCase()}`}>{transaction.status.toLowerCase()}</span>
+              <strong className={`transaction-amount ${transaction.direction}`}>{transaction.direction === "sent" ? "−" : "+"}{money(transaction.amount)}</strong>
+            </div>)}
+          </div>
+          <div className="history-pagination"><span>{historyLoading ? "" : `${history.length ? (historyPage - 1) * 6 + 1 : 0}–${(historyPage - 1) * 6 + history.length} of ${historyTotal}`}</span><div><button className="icon-button" aria-label="Previous page" disabled={historyPage <= 1 || historyLoading} onClick={() => setHistoryPage((page) => Math.max(1, page - 1))}><ChevronLeft size={15}/></button><span>Page {historyPage} of {Math.max(1, historyPages)}</span><button className="icon-button" aria-label="Next page" disabled={historyLoading || historyPage >= historyPages} onClick={() => setHistoryPage((page) => page + 1)}><ChevronRight size={15}/></button></div></div>
+        </section>
+
         <footer className="page-footer"><span>© {new Date().getFullYear()} Ledger Financial, Inc.</span><span><span className="footer-pulse"></span>All balances are calculated from immutable ledger entries</span><button onClick={() => setNotice("Ledger keeps an auditable record of credits and debits. Each transfer moves the same amount between accounts.")}>How it works <ArrowRight size={12}/></button></footer>
       </div>
     </main>
@@ -188,6 +239,10 @@ function App() {
     {transferOpen && selected && <Modal title="Send a transfer" onClose={() => setTransferOpen(false)} wide><div className="transfer-modal-intro"><div className="modal-symbol mint-symbol"><ArrowUpRight size={21}/></div><div><h3>Send money securely.</h3><p>Transfers are recorded as a balanced pair in your ledger.</p></div></div><form onSubmit={submitTransfer} className="transfer-form"><label>FROM ACCOUNT<div className="input-wrap select-wrap"><Landmark size={16}/><select value={selectedId} onChange={(event) => setSelectedId(event.target.value)}>{accounts.filter((account) => account.status === "ACTIVE").map((account) => <option key={account._id} value={account._id}>{account.currency} · {money(account.balance, account.currency)}</option>)}</select><ChevronDown size={15}/></div></label><label>RECIPIENT ACCOUNT ID<div className="input-wrap"><CreditCard size={16}/><input name="recipient" required minLength={12} placeholder="Paste the recipient’s account ID" autoComplete="off"/></div><small className="field-help">Ask the recipient to share their account ID.</small></label><label>AMOUNT<div className="amount-input input-wrap"><span className="currency-prefix">₹</span><input name="amount" type="number" required min="0.01" step="0.01" max={Math.max(0, selected.balance)} placeholder="0.00"/><span className="currency-suffix">INR</span></div><small className="field-help">Available balance: {money(selected.balance, selected.currency)}</small></label><div className="transfer-disclosure"><ShieldCheck size={16}/><span>Your transfer is protected by an idempotency key and recorded in the ledger.</span></div><div className="modal-actions"><button type="button" className="button button-quiet" onClick={() => setTransferOpen(false)}>Cancel</button><button className="button button-dark" disabled={busy || !selected || selected.balance <= 0}>{busy ? <LoaderCircle className="spin" size={16}/> : <ArrowUpRight size={16}/>}Review and send</button></div></form></Modal>}
     {fundingOpen && session.user.systemUser && <Modal title="Fund a user account" onClose={() => setFundingOpen(false)} wide><div className="transfer-modal-intro"><div className="modal-symbol mint-symbol"><Banknote size={21}/></div><div><h3>Issue initial funds.</h3><p>This creates the matching system debit and user credit in the ledger.</p></div></div>{accounts.length === 0 ? <div className="funding-empty"><p>Create the system account first. The system account is the source for initial-funds transactions.</p><button className="button button-dark" onClick={async () => { setBusy(true); try { await api.createAccount(session.token); await refreshAccounts(session.token); setNotice("System source account created."); setFundingOpen(false); } catch (reason) { setError((reason as Error).message); } finally { setBusy(false); } }} disabled={busy}>{busy ? <LoaderCircle className="spin" size={16}/> : <Plus size={16}/>}Create system source account</button></div> : <form onSubmit={submitFunding} className="transfer-form"><label>NEW USER ACCOUNT ID<div className="input-wrap"><CreditCard size={16}/><input name="recipient" required minLength={12} placeholder="Paste the new account’s ID" autoComplete="off"/></div><small className="field-help">Create the user account first, then copy its account ID.</small></label><label>INITIAL AMOUNT<div className="amount-input input-wrap"><span className="currency-prefix">₹</span><input name="amount" type="number" required min="0.01" step="0.01" placeholder="0.00"/><span className="currency-suffix">INR</span></div></label><div className="transfer-disclosure"><ShieldCheck size={16}/><span>Only a system-user login can use this endpoint. The backend checks this permission too.</span></div><div className="modal-actions"><button type="button" className="button button-quiet" onClick={() => setFundingOpen(false)}>Cancel</button><button className="button button-dark" disabled={busy}>{busy ? <LoaderCircle className="spin" size={16}/> : <Banknote size={16}/>}Issue initial funds</button></div></form>}</Modal>}
   </div>;
+}
+
+function formatTimestamp(value: string) {
+  return new Intl.DateTimeFormat("en-IN", { dateStyle: "medium", timeStyle: "short" }).format(new Date(value));
 }
 
 function AuthScreen({ mode, setMode, resetToken, onSubmit, busy, error, notice }: { mode: AuthMode; setMode: (mode: AuthMode) => void; resetToken: string; onSubmit: (event: FormEvent<HTMLFormElement>) => void; busy: boolean; error: string; notice: string }) {

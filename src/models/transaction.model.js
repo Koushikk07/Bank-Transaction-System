@@ -42,6 +42,9 @@ const transactionSchema = new mongoose.Schema(
   },
 );
 
+transactionSchema.index({ fromAccount: 1, createdAt: -1 });
+transactionSchema.index({ toAccount: 1, createdAt: -1 });
+
 const transactionModel = mongoose.model("transaction", transactionSchema);
 
 module.exports = transactionModel;

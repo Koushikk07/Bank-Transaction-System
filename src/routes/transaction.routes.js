@@ -4,6 +4,13 @@ const authMiddleware = require("../middleware/auth.middleware");
 const transactionController = require("../controllers/transaction.controller");
 
 const transactionRouter = Router();
+
+transactionRouter.get(
+  "/history",
+  authMiddleware.authMiddleware,
+  transactionController.getUserTransactionHistory,
+);
+
 /**
  * -POST /api/transactions/
  * - Create a new transaction

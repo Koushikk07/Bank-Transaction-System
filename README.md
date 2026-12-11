@@ -285,6 +285,7 @@ Protected routes need a valid token, sent either as the `token` cookie or as `Au
 | GET    | `/api/accounts`                          | User        | List the logged-in user's accounts       | 200     |
 | GET    | `/api/accounts/balance/:accountId`       | User        | Get the balance of an account you own    | 200     |
 | POST   | `/api/transactions`                      | User        | Transfer money between accounts          | 201     |
+| GET    | `/api/transactions/history`              | User        | Paginated history for accounts you own   | 200     |
 | POST   | `/api/transactions/system/initial-funds` | System user | Fund an account from the system account  | 201     |
 
 ### Register
@@ -355,6 +356,14 @@ Returns `404 Account not found` if the account does not exist **or belongs to so
 | Balance too low                                      | `400` with `Insufficient balance. Current balance is X. Requested amount is Y` |
 | `fromAccount` is not yours, or an account is invalid | Rejected with `Invalid fromAccount or toAccount`                               |
 | Missing or invalid token                             | `401`                                                                          |
+
+### Transaction history
+
+`GET /api/transactions/history` returns the logged-in user's transactions across accounts they own. Results are newest first and paginated; `limit` is capped at 50.
+
+Optional query parameters: `page`, `limit`, `accountId` (must be owned by the user), `direction` (`sent` or `received`), `from`, and `to` (ISO date strings).
+
+Example: `/api/transactions/history?page=1&limit=10&direction=received&from=2026-01-01T00:00:00.000Z`
 
 ### Initial funds (system user only)
 
@@ -652,7 +661,7 @@ These are known gaps I plan to address:
 - **No automated tests yet.** Verification is manual through Postman.
 - **Concurrency edge case.** The balance check happens before the database session starts, so two simultaneous transfers from the same account could both pass the check. The fix is to do the check inside the session and force a write conflict.
 - **Idempotency payload mismatch.** Reusing a key with a different amount or receiver returns the original transaction instead of an error. Stricter systems reject this as a conflict.
-- **No transaction history endpoint,** pagination or search yet.
+- **No counterparty search,** transaction categorization or CSV statement export yet.
 - **No rate limiting or refresh tokens.**
 - **Cookie flags.** The token cookie does not yet set `httpOnly`, `secure` and `sameSite`.
 - **Emails on the hosted demo** may not send because of Render's free-tier SMTP block.
@@ -662,7 +671,7 @@ These are known gaps I plan to address:
 
 ## Roadmap
 
-- [ ] Transaction history and monthly summary endpoints using aggregation, with pagination
+- [ ] Add counterparty search, CSV statements and monthly transaction summaries
 - [ ] Concurrency-safe balance check inside the session
 - [ ] Reject idempotency key reuse with a different payload
 - [ ] Request validation with Zod or express-validator

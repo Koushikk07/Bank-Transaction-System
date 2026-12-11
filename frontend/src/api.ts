@@ -1,6 +1,20 @@
 export type User = { _id: string; name: string; email: string; systemUser?: boolean };
 export type Account = { _id: string; currency: string; status: "ACTIVE" | "FROZEN" | "CLOSED"; createdAt?: string };
 export type AccountWithBalance = Account & { balance: number };
+export type TransactionHistoryItem = {
+  _id: string;
+  amount: number;
+  status: "PENDING" | "COMPLETED" | "FAILED" | "REVERSED";
+  createdAt: string;
+  direction: "sent" | "received";
+  fromAccount: string;
+  toAccount: string;
+  counterpartyAccount: string;
+};
+export type TransactionHistory = {
+  transactions: TransactionHistoryItem[];
+  pagination: { page: number; limit: number; total: number; totalPages: number };
+};
 
 const API_URL = (import.meta.env.VITE_API_URL || "https://bank-transaction-system-4qad.onrender.com").replace(/\/$/, "");
 
@@ -35,6 +49,13 @@ export const api = {
     request<{ message: string }>("/api/transactions", token, { method: "POST", body: JSON.stringify(input) }),
   fundAccount: (token: string, input: { toAccount: string; amount: number; idempotencyKey: string }) =>
     request<{ message: string }>("/api/transactions/system/initial-funds", token, { method: "POST", body: JSON.stringify(input) }),
+  history: (token: string, filters: { page: number; limit: number; accountId?: string; direction?: "sent" | "received"; from?: string }) => {
+    const params = new URLSearchParams({ page: String(filters.page), limit: String(filters.limit) });
+    if (filters.accountId) params.set("accountId", filters.accountId);
+    if (filters.direction) params.set("direction", filters.direction);
+    if (filters.from) params.set("from", filters.from);
+    return request<TransactionHistory>(`/api/transactions/history?${params.toString()}`, token);
+  },
 };
 
 export function money(amount: number, currency = "INR") {

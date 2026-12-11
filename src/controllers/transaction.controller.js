@@ -263,7 +263,102 @@ async function createInitialFundsTransaction(req, res) {
   });
 }
 
+async function getUserTransactionHistory(req, res) {
+  const page = Number(req.query.page ?? 1);
+  const limit = Number(req.query.limit ?? 10);
+  if (!Number.isSafeInteger(page) || page < 1 || page > 1000000 || !Number.isSafeInteger(limit) || limit < 1) {
+    return res.status(400).json({ message: "Page and limit must be positive integers" });
+  }
+  const safeLimit = Math.min(limit, 50);
+
+  let ownedAccountIds;
+  if (req.query.accountId) {
+    if (!mongoose.isValidObjectId(req.query.accountId)) {
+      return res.status(400).json({ message: "Invalid accountId" });
+    }
+    const account = await accountModel.findOne({
+      _id: req.query.accountId,
+      user: req.user._id,
+    }).select("_id");
+    if (!account) return res.status(404).json({ message: "Account not found" });
+    ownedAccountIds = [account._id];
+  } else {
+    const accounts = await accountModel.find({ user: req.user._id }).select("_id");
+    ownedAccountIds = accounts.map((account) => account._id);
+  }
+
+  const direction = String(req.query.direction || "all").toLowerCase();
+  if (!["all", "sent", "received"].includes(direction)) {
+    return res.status(400).json({ message: "Direction must be all, sent or received" });
+  }
+
+  const filters = [];
+  if (direction === "sent") filters.push({ fromAccount: { $in: ownedAccountIds } });
+  else if (direction === "received") filters.push({ toAccount: { $in: ownedAccountIds } });
+  else filters.push({ $or: [
+    { fromAccount: { $in: ownedAccountIds } },
+    { toAccount: { $in: ownedAccountIds } },
+  ] });
+
+  const dateFilter = {};
+  if (req.query.from) {
+    const from = new Date(String(req.query.from));
+    if (Number.isNaN(from.getTime())) return res.status(400).json({ message: "Invalid from date" });
+    dateFilter.$gte = from;
+  }
+  if (req.query.to) {
+    const to = new Date(String(req.query.to));
+    if (Number.isNaN(to.getTime())) return res.status(400).json({ message: "Invalid to date" });
+    dateFilter.$lte = to;
+  }
+  if (Object.keys(dateFilter).length) filters.push({ createdAt: dateFilter });
+
+  if (req.query.status) {
+    const status = String(req.query.status).toUpperCase();
+    if (!["PENDING", "COMPLETED", "FAILED", "REVERSED"].includes(status)) {
+      return res.status(400).json({ message: "Invalid transaction status" });
+    }
+    filters.push({ status });
+  }
+
+  const query = { $and: filters };
+  const [total, transactions] = await Promise.all([
+    transactionModel.countDocuments(query),
+    transactionModel.find(query)
+      .sort({ createdAt: -1, _id: -1 })
+      .skip((page - 1) * safeLimit)
+      .limit(safeLimit)
+      .select("fromAccount toAccount amount status createdAt"),
+  ]);
+
+  const ownedIds = new Set(ownedAccountIds.map((id) => String(id)));
+  const items = transactions.map((transaction) => {
+    const sent = ownedIds.has(String(transaction.fromAccount));
+    return {
+      _id: transaction._id,
+      amount: transaction.amount,
+      status: transaction.status,
+      createdAt: transaction.createdAt,
+      direction: sent ? "sent" : "received",
+      fromAccount: transaction.fromAccount,
+      toAccount: transaction.toAccount,
+      counterpartyAccount: sent ? transaction.toAccount : transaction.fromAccount,
+    };
+  });
+
+  return res.status(200).json({
+    transactions: items,
+    pagination: {
+      page,
+      limit: safeLimit,
+      total,
+      totalPages: Math.ceil(total / safeLimit),
+    },
+  });
+}
+
 module.exports = {
   createTransaction,
   createInitialFundsTransaction,
+  getUserTransactionHistory,
 };
