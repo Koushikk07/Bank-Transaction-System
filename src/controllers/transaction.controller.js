@@ -3,6 +3,9 @@ const ledgerModel = require("../models/ledger.model");
 const accountModel = require("../models/account.model");
 const emailService = require("../services/email.service");
 const mongoose = require("mongoose");
+const PDFDocument = require("pdfkit");
+
+const TRANSACTION_CATEGORIES = ["FOOD", "BILLS", "SHOPPING", "TRANSPORT", "HEALTH", "EDUCATION", "HOUSING", "ENTERTAINMENT", "TRANSFER", "OTHER", "INITIAL_FUNDING"];
 
 /**
  * - Create a new transaction
@@ -24,11 +27,20 @@ async function createTransaction(req, res) {
    * 1. Validate request
    */
   const { fromAccount, toAccount, amount, idempotencyKey } = req.body;
+  const category = String(req.body.category || "TRANSFER").trim().toUpperCase();
+  const reason = typeof req.body.reason === "string" ? req.body.reason.trim() : "";
+  const userCategories = ["FOOD", "BILLS", "SHOPPING", "TRANSPORT", "HEALTH", "EDUCATION", "HOUSING", "ENTERTAINMENT", "TRANSFER", "OTHER"];
 
   if (!fromAccount || !toAccount || !amount || !idempotencyKey) {
     return res.status(400).json({
       message: "FromAccount, toAccount, amount and idempotencyKey are required",
     });
+  }
+  if (!userCategories.includes(category)) {
+    return res.status(400).json({ message: "Choose a valid transfer category" });
+  }
+  if (reason.length > 120) {
+    return res.status(400).json({ message: "Reason must be 120 characters or fewer" });
   }
 
   const fromUserAccount = await accountModel.findOne({
@@ -55,6 +67,15 @@ async function createTransaction(req, res) {
   });
 
   if (isTransactionAlreadyExists) {
+    const samePayload =
+      String(isTransactionAlreadyExists.fromAccount) === String(fromAccount) &&
+      String(isTransactionAlreadyExists.toAccount) === String(toAccount) &&
+      Number(isTransactionAlreadyExists.amount) === Number(amount) &&
+      String(isTransactionAlreadyExists.category || "TRANSFER") === category &&
+      String(isTransactionAlreadyExists.reason || "") === reason;
+    if (!samePayload) {
+      return res.status(409).json({ message: "This idempotency key was already used with different transfer details" });
+    }
     if (isTransactionAlreadyExists.status === "COMPLETED") {
       return res.status(200).json({
         message: "Transaction already processed",
@@ -121,6 +142,8 @@ async function createTransaction(req, res) {
             fromAccount,
             toAccount,
             amount,
+            category,
+            reason,
             idempotencyKey,
             status: "PENDING",
           },
@@ -223,6 +246,8 @@ async function createInitialFundsTransaction(req, res) {
     fromAccount: fromUserAccount._id,
     toAccount,
     amount,
+    category: "INITIAL_FUNDING",
+    reason: "Initial account funding",
     idempotencyKey,
     status: "PENDING",
   });
@@ -313,6 +338,12 @@ async function getUserTransactionHistory(req, res) {
   }
   if (Object.keys(dateFilter).length) filters.push({ createdAt: dateFilter });
 
+  if (req.query.category) {
+    const category = String(req.query.category).toUpperCase();
+    if (!TRANSACTION_CATEGORIES.includes(category)) return res.status(400).json({ message: "Invalid transaction category" });
+    filters.push({ category });
+  }
+
   if (req.query.status) {
     const status = String(req.query.status).toUpperCase();
     if (!["PENDING", "COMPLETED", "FAILED", "REVERSED"].includes(status)) {
@@ -328,7 +359,7 @@ async function getUserTransactionHistory(req, res) {
       .sort({ createdAt: -1, _id: -1 })
       .skip((page - 1) * safeLimit)
       .limit(safeLimit)
-      .select("fromAccount toAccount amount status createdAt"),
+      .select("fromAccount toAccount amount status category reason createdAt"),
   ]);
 
   const ownedIds = new Set(ownedAccountIds.map((id) => String(id)));
@@ -338,6 +369,8 @@ async function getUserTransactionHistory(req, res) {
       _id: transaction._id,
       amount: transaction.amount,
       status: transaction.status,
+      category: transaction.category || "TRANSFER",
+      reason: transaction.reason || "",
       createdAt: transaction.createdAt,
       direction: sent ? "sent" : "received",
       fromAccount: transaction.fromAccount,
@@ -357,8 +390,98 @@ async function getUserTransactionHistory(req, res) {
   });
 }
 
+async function downloadTransactionStatement(req, res) {
+  let accountIds;
+  if (req.query.accountId) {
+    if (!mongoose.isValidObjectId(req.query.accountId)) return res.status(400).json({ message: "Invalid accountId" });
+    const account = await accountModel.findOne({ _id: req.query.accountId, user: req.user._id }).select("_id");
+    if (!account) return res.status(404).json({ message: "Account not found" });
+    accountIds = [account._id];
+  } else {
+    const accounts = await accountModel.find({ user: req.user._id }).select("_id");
+    accountIds = accounts.map((account) => account._id);
+  }
+
+  const direction = String(req.query.direction || "all").toLowerCase();
+  if (!["all", "sent", "received"].includes(direction)) return res.status(400).json({ message: "Invalid transaction direction" });
+  const filters = [];
+  if (direction === "sent") filters.push({ fromAccount: { $in: accountIds } });
+  else if (direction === "received") filters.push({ toAccount: { $in: accountIds } });
+  else filters.push({ $or: [{ fromAccount: { $in: accountIds } }, { toAccount: { $in: accountIds } }] });
+
+  const dateFilter = {};
+  for (const key of ["from", "to"]) {
+    if (req.query[key]) {
+      const date = new Date(String(req.query[key]));
+      if (Number.isNaN(date.getTime())) return res.status(400).json({ message: `Invalid ${key} date` });
+      dateFilter[key === "from" ? "$gte" : "$lte"] = date;
+    }
+  }
+  if (Object.keys(dateFilter).length) filters.push({ createdAt: dateFilter });
+
+  if (req.query.category) {
+    const category = String(req.query.category).toUpperCase();
+    if (!TRANSACTION_CATEGORIES.includes(category)) return res.status(400).json({ message: "Invalid transaction category" });
+    filters.push({ category });
+  }
+
+  const query = { $and: filters };
+  const total = await transactionModel.countDocuments(query);
+  const maxRows = 2000;
+  if (total > maxRows) return res.status(413).json({ message: "This statement contains too many rows. Narrow the date range or filters and try again." });
+  const transactions = await transactionModel.find(query)
+    .sort({ createdAt: -1, _id: -1 })
+    .limit(maxRows)
+    .select("fromAccount toAccount amount status category reason createdAt");
+
+  const ownedIds = new Set(accountIds.map((id) => String(id)));
+  const safeText = (value) => String(value || "").replace(/[^\x20-\xff]/g, "?").slice(0, 180);
+  const filenameDate = new Date().toISOString().slice(0, 10);
+  res.setHeader("Content-Type", "application/pdf");
+  res.setHeader("Content-Disposition", `attachment; filename="ledger-statement-${filenameDate}.pdf"`);
+
+  const pdf = new PDFDocument({ size: "A4", margin: 46, bufferPages: false });
+  pdf.on("error", (error) => { console.error("Statement PDF generation failed:", error); res.destroy(error); });
+  pdf.pipe(res);
+  pdf.fillColor("#173c2c").font("Helvetica-Bold").fontSize(20).text("Ledger account statement");
+  pdf.moveDown(0.35).fillColor("#56645c").font("Helvetica").fontSize(9)
+    .text(`Account holder: ${safeText(req.user.name)}`)
+    .text(`Ledger ID: ${safeText(req.user.ledgerId || "Not assigned")}`)
+    .text(`Account: ${req.query.accountId ? String(req.query.accountId) : "All accounts"}`)
+    .text(`Direction: ${direction}  |  Category: ${String(req.query.category || "all").replaceAll("_", " ")}`)
+    .text(`Period: ${req.query.from ? new Date(String(req.query.from)).toLocaleDateString("en-IN") : "Beginning"} to ${req.query.to ? new Date(String(req.query.to)).toLocaleDateString("en-IN") : "Today"}`)
+    .text(`Generated: ${new Date().toLocaleString("en-IN", { timeZone: "Asia/Kolkata" })}`);
+  pdf.moveDown(0.7).strokeColor("#dce5df").moveTo(46, pdf.y).lineTo(549, pdf.y).stroke().moveDown(0.4);
+
+  if (!transactions.length) {
+    pdf.fillColor("#68756e").font("Helvetica").fontSize(11).text("No transactions match these filters.");
+  }
+
+  for (const transaction of transactions) {
+    const sent = ownedIds.has(String(transaction.fromAccount));
+    const date = new Intl.DateTimeFormat("en-IN", { dateStyle: "medium", timeStyle: "short", timeZone: "Asia/Kolkata" }).format(transaction.createdAt);
+    const category = String(transaction.category || "TRANSFER").replaceAll("_", " ");
+    const counterparty = sent ? transaction.toAccount : transaction.fromAccount;
+    const reason = safeText(transaction.reason || "No reason provided");
+    const body = `${reason}\n${sent ? "To" : "From"} account ending ${String(counterparty).slice(-6).toUpperCase()}  |  ${transaction.status}`;
+    const bodyHeight = pdf.heightOfString(body, { width: 350, fontSize: 8, lineGap: 2 });
+    const rowHeight = Math.max(38, bodyHeight + 18);
+    if (pdf.y + rowHeight > 748) pdf.addPage();
+    const y = pdf.y;
+    pdf.fillColor("#2a3830").font("Helvetica-Bold").fontSize(8).text(date, 46, y, { width: 100 });
+    pdf.font("Helvetica-Bold").fontSize(9).text(`${sent ? "Money sent" : "Money received"} - ${category}`, 151, y, { width: 250 });
+    pdf.fillColor(sent ? "#26342d" : "#34814f").font("Helvetica-Bold").fontSize(10)
+      .text(`${sent ? "-" : "+"}INR ${Number(transaction.amount).toFixed(2)}`, 423, y, { width: 126, align: "right" });
+    pdf.fillColor("#748078").font("Helvetica").fontSize(8).text(body, 151, y + 15, { width: 350, lineGap: 2 });
+    pdf.moveTo(46, y + rowHeight).lineTo(549, y + rowHeight).strokeColor("#edf1ee").stroke();
+    pdf.y = y + rowHeight + 7;
+  }
+  pdf.end();
+}
+
 module.exports = {
   createTransaction,
   createInitialFundsTransaction,
   getUserTransactionHistory,
+  downloadTransactionStatement,
 };

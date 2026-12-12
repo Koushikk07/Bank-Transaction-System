@@ -281,11 +281,14 @@ Protected routes need a valid token, sent either as the `token` cookie or as `Au
 | POST   | `/api/auth/forgot-password`               | None        | Email a time-limited password reset link  | 200     |
 | POST   | `/api/auth/reset-password`                | None        | Set a new password from a reset token     | 200     |
 | POST   | `/api/auth/logout`                       | User        | Blacklist the current token              | 200     |
+| GET    | `/api/profile`                           | User        | Get the logged-in user's profile         | 200     |
+| PATCH  | `/api/profile`                           | User        | Update name, phone, address, or photo    | 200     |
 | POST   | `/api/accounts`                          | User        | Create an account for the logged-in user | 201     |
 | GET    | `/api/accounts`                          | User        | List the logged-in user's accounts       | 200     |
 | GET    | `/api/accounts/balance/:accountId`       | User        | Get the balance of an account you own    | 200     |
 | POST   | `/api/transactions`                      | User        | Transfer money between accounts          | 201     |
 | GET    | `/api/transactions/history`              | User        | Paginated history for accounts you own   | 200     |
+| GET    | `/api/transactions/statement.pdf`         | User        | Download a filtered PDF statement        | 200     |
 | POST   | `/api/transactions/system/initial-funds` | System user | Fund an account from the system account  | 201     |
 
 ### Register
@@ -345,6 +348,8 @@ Returns `404 Account not found` if the account does not exist **or belongs to so
   "fromAccount": "<your account id>",
   "toAccount": "<receiver account id>",
   "amount": 1500,
+  "category": "BILLS",
+  "reason": "Monthly electricity bill",
   "idempotencyKey": "any-unique-string-per-transfer"
 }
 ```
@@ -361,9 +366,13 @@ Returns `404 Account not found` if the account does not exist **or belongs to so
 
 `GET /api/transactions/history` returns the logged-in user's transactions across accounts they own. Results are newest first and paginated; `limit` is capped at 50.
 
-Optional query parameters: `page`, `limit`, `accountId` (must be owned by the user), `direction` (`sent` or `received`), `from`, and `to` (ISO date strings).
+Optional query parameters: `page`, `limit`, `accountId` (must be owned by the user), `direction` (`sent` or `received`), `category`, `from`, and `to` (ISO date strings).
 
 Example: `/api/transactions/history?page=1&limit=10&direction=received&from=2026-01-01T00:00:00.000Z`
+
+`GET /api/transactions/statement.pdf` uses the same account, direction, category and date filters to download a PDF. Statements are limited to 2,000 rows per request; narrow the date range if a larger account needs multiple exports.
+
+`GET /api/profile` returns your Ledger ID and private profile fields. `PATCH /api/profile` accepts `name`, `phone`, `address`, and an optional PNG/JPEG/WebP data URL (maximum 256 KB). Phone and address are only returned to the signed-in user.
 
 ### Initial funds (system user only)
 
@@ -487,7 +496,8 @@ Bank-Transaction-System/
     ├── controllers/
     │   ├── auth.controller.js     # Register, login, password reset, logout
     │   ├── account.controller.js  # Create, list, balance
-    │   └── transaction.controller.js  # Transfers and initial funds
+    │   ├── transaction.controller.js  # Transfers, history and PDF statements
+    │   └── profile.controller.js      # Private profile data and avatar
     ├── middleware/
     │   └── auth.middleware.js     # authMiddleware and authSystemMiddleware
     ├── models/
@@ -500,7 +510,8 @@ Bank-Transaction-System/
     ├── routes/
     │   ├── auth.routes.js
     │   ├── account.routes.js
-    │   └── transaction.routes.js
+    │   ├── transaction.routes.js
+    │   └── profile.routes.js
     └── services/
         └── email.service.js       # Nodemailer with Gmail OAuth2
 ```

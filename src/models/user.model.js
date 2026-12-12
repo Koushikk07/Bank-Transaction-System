@@ -1,5 +1,6 @@
 const mongoose = require("mongoose");
 const bcrypt = require("bcryptjs");
+const crypto = require("crypto");
 
 const userSchema = new mongoose.Schema(
   {
@@ -17,6 +18,30 @@ const userSchema = new mongoose.Schema(
     name: {
       type: String,
       required: [true, "Name is required for creating a Account."],
+      trim: true,
+      maxlength: 80,
+    },
+    ledgerId: {
+      type: String,
+      unique: true,
+      sparse: true,
+    },
+    phone: {
+      type: String,
+      trim: true,
+      maxlength: 30,
+      default: "",
+    },
+    address: {
+      type: String,
+      trim: true,
+      maxlength: 200,
+      default: "",
+    },
+    avatarData: {
+      type: String,
+      select: false,
+      default: "",
     },
     password: {
       type: String,
@@ -42,13 +67,14 @@ const userSchema = new mongoose.Schema(
 );
 
 userSchema.pre("save", async function (next) {
-  if (!this.isModified("password")) {
-    return;
+  if (this.isNew && !this.ledgerId) {
+    this.ledgerId = `LDG-${crypto.randomBytes(6).toString("hex").toUpperCase()}`;
   }
 
-  const hash = await bcrypt.hash(this.password, 10);
-  this.password = hash;
-  return;
+  if (this.isModified("password")) {
+    const hash = await bcrypt.hash(this.password, 10);
+    this.password = hash;
+  }
 });
 
 userSchema.methods.comparePassword = async function (password) {

@@ -14,6 +14,20 @@ const transactionSchema = new mongoose.Schema(
       required: [true, "Transaction must be associated with a to account"],
       index: true,
     },
+    category: {
+      type: String,
+      enum: ["FOOD", "BILLS", "SHOPPING", "TRANSPORT", "HEALTH", "EDUCATION", "HOUSING", "ENTERTAINMENT", "TRANSFER", "OTHER", "INITIAL_FUNDING"],
+      default: "TRANSFER",
+      uppercase: true,
+      trim: true,
+      index: true,
+    },
+    reason: {
+      type: String,
+      trim: true,
+      maxlength: [120, "Reason must be 120 characters or fewer"],
+      default: "",
+    },
     status: {
       type: String,
       enum: {

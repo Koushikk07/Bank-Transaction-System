@@ -6,6 +6,12 @@ const transactionController = require("../controllers/transaction.controller");
 const transactionRouter = Router();
 
 transactionRouter.get(
+  "/statement.pdf",
+  authMiddleware.authMiddleware,
+  transactionController.downloadTransactionStatement,
+);
+
+transactionRouter.get(
   "/history",
   authMiddleware.authMiddleware,
   transactionController.getUserTransactionHistory,
