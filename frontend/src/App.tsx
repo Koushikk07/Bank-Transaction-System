@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
-import { Activity, ArrowDownLeft, ArrowLeftRight, ArrowRight, ArrowUpRight, BadgeCheck, Banknote, Check, ChevronDown, ChevronLeft, ChevronRight, CircleHelp, Command, Copy, CreditCard, Fingerprint, Landmark, LoaderCircle, LogOut, Plus, RefreshCw, ShieldCheck, Sparkles, Wallet, X } from "lucide-react";
-import { Account, AccountWithBalance, api, money, TransactionHistoryItem, User } from "./api";
+import { Activity, ArrowDownLeft, ArrowLeftRight, ArrowRight, ArrowUpRight, BadgeCheck, Banknote, Check, ChevronDown, ChevronLeft, ChevronRight, CircleHelp, Command, Copy, CreditCard, Download, Fingerprint, Landmark, LoaderCircle, LogOut, Plus, RefreshCw, ShieldCheck, Sparkles, UserRound, Wallet, X } from "lucide-react";
+import { Account, AccountWithBalance, api, money, TransactionCategory, TransactionHistoryItem, transactionCategories, User } from "./api";
 
 type Session = { user: User; token: string };
 type AuthMode = "login" | "register" | "forgot" | "reset";
@@ -21,6 +21,10 @@ function App() {
   const [showCreate, setShowCreate] = useState(false);
   const [transferOpen, setTransferOpen] = useState(false);
   const [fundingOpen, setFundingOpen] = useState(false);
+  const [profileOpen, setProfileOpen] = useState(false);
+  const [profile, setProfile] = useState<User | null>(null);
+  const [avatarPreview, setAvatarPreview] = useState("");
+  const [removeAvatar, setRemoveAvatar] = useState(false);
   const [copied, setCopied] = useState(false);
   const [history, setHistory] = useState<TransactionHistoryItem[]>([]);
   const [historyLoading, setHistoryLoading] = useState(Boolean(initialSession));
@@ -29,6 +33,7 @@ function App() {
   const [historyTotal, setHistoryTotal] = useState(0);
   const [historyAccount, setHistoryAccount] = useState("all");
   const [historyDirection, setHistoryDirection] = useState<"all" | "sent" | "received">("all");
+  const [historyCategory, setHistoryCategory] = useState("all");
   const [historyPeriod, setHistoryPeriod] = useState("30");
   const [historyRefreshKey, setHistoryRefreshKey] = useState(0);
   const transferAttempt = useRef<{ signature: string; key: string } | null>(null);
@@ -36,6 +41,8 @@ function App() {
 
   const selected = accounts.find((account) => account._id === selectedId) || accounts[0];
   const total = useMemo(() => accounts.reduce((sum, account) => sum + account.balance, 0), [accounts]);
+  const displayName = profile?.name || session?.user.name || "";
+  const avatar = profile?.avatarData || session?.user.avatarData || "";
 
   const refreshAccounts = useCallback(async (token: string) => {
     const { accounts: list } = await api.accounts(token);
@@ -64,6 +71,14 @@ function App() {
   }, [session]);
 
   useEffect(() => {
+    if (!session) { setProfile(null); return; }
+    let active = true;
+    api.profile(session.token).then(({ profile: current }) => { if (active) setProfile(current); })
+      .catch((reason: Error) => { if (active) setError(reason.message); });
+    return () => { active = false; };
+  }, [session?.token]);
+
+  useEffect(() => {
     if (!session) { setHistoryLoading(false); setHistory([]); return; }
     let active = true;
     setHistoryLoading(true);
@@ -73,13 +88,14 @@ function App() {
       limit: 6,
       accountId: historyAccount === "all" ? undefined : historyAccount,
       direction: historyDirection === "all" ? undefined : historyDirection,
+      category: historyCategory === "all" ? undefined : historyCategory,
       from,
     }).then((result) => {
       if (active) { setHistory(result.transactions); setHistoryPages(result.pagination.totalPages); setHistoryTotal(result.pagination.total); }
     }).catch((reason: Error) => { if (active) setError(reason.message); })
       .finally(() => { if (active) setHistoryLoading(false); });
     return () => { active = false; };
-  }, [session, historyPage, historyAccount, historyDirection, historyPeriod, historyRefreshKey]);
+  }, [session, historyPage, historyAccount, historyDirection, historyCategory, historyPeriod, historyRefreshKey]);
 
   async function authenticate(event: FormEvent<HTMLFormElement>) {
     event.preventDefault(); setBusy(true); setError("");
@@ -124,7 +140,9 @@ function App() {
     const form = new FormData(event.currentTarget);
     const recipient = String(form.get("recipient")).trim();
     const amount = Number(form.get("amount"));
-    const signature = JSON.stringify([selected._id, recipient, amount]);
+    const category = String(form.get("category")) as TransactionCategory;
+    const reason = String(form.get("reason") || "").trim();
+    const signature = JSON.stringify([selected._id, recipient, amount, category, reason]);
     if (!transferAttempt.current || transferAttempt.current.signature !== signature) {
       transferAttempt.current = { signature, key: crypto.randomUUID() };
     }
@@ -133,6 +151,8 @@ function App() {
         fromAccount: selected._id,
         toAccount: recipient,
         amount,
+        category,
+        reason,
         idempotencyKey: transferAttempt.current.key,
       });
       transferAttempt.current = null;
@@ -173,6 +193,65 @@ function App() {
     await navigator.clipboard.writeText(id); setCopied(true); window.setTimeout(() => setCopied(false), 1500);
   }
 
+  function selectAvatar(file?: File) {
+    setError("");
+    if (!file) { setAvatarPreview(""); return; }
+    if (!["image/png", "image/jpeg", "image/webp"].includes(file.type) || file.size > 256 * 1024) {
+      setError("Choose a PNG, JPEG, or WebP image up to 256 KB.");
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => setAvatarPreview(String(reader.result || ""));
+    reader.onerror = () => setError("Could not read that image.");
+    reader.readAsDataURL(file);
+  }
+
+  async function saveProfile(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault(); if (!session) return;
+    setBusy(true); setError("");
+    const form = new FormData(event.currentTarget);
+    const input: { name: string; phone: string; address: string; avatarData?: string | null } = {
+      name: String(form.get("name")).trim(),
+      phone: String(form.get("phone")).trim(),
+      address: String(form.get("address")).trim(),
+    };
+    if (removeAvatar) input.avatarData = null;
+    else if (avatarPreview) input.avatarData = avatarPreview;
+    try {
+      const result = await api.updateProfile(session.token, input);
+      setProfile(result.profile);
+      setSession((current) => {
+        if (!current) return current;
+        const updated = { ...current, user: { ...current.user, ...result.profile } };
+        localStorage.setItem(SESSION_KEY, JSON.stringify(updated));
+        return updated;
+      });
+      setAvatarPreview(""); setRemoveAvatar(false); setProfileOpen(false); setNotice("Profile saved.");
+    } catch (reason) { setError((reason as Error).message); }
+    finally { setBusy(false); }
+  }
+
+  async function downloadStatement() {
+    if (!session) return;
+    setBusy(true); setError("");
+    const from = historyPeriod === "all" ? undefined : new Date(Date.now() - Number(historyPeriod) * 24 * 60 * 60 * 1000).toISOString();
+    try {
+      const blob = await api.statement(session.token, {
+        accountId: historyAccount === "all" ? undefined : historyAccount,
+        direction: historyDirection === "all" ? undefined : historyDirection,
+        category: historyCategory === "all" ? undefined : historyCategory,
+        from,
+      });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url; link.download = `ledger-statement-${new Date().toISOString().slice(0, 10)}.pdf`;
+      document.body.appendChild(link); link.click(); link.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      setNotice("Statement downloaded.");
+    } catch (reason) { setError((reason as Error).message); }
+    finally { setBusy(false); }
+  }
+
   if (!session || resetToken) return <AuthScreen mode={authMode} setMode={(mode) => { setAuthMode(mode); setError(""); setAuthNotice(""); }} resetToken={resetToken} onSubmit={authenticate} busy={busy} error={error} notice={authNotice} />;
 
   return <div className="app-shell">
@@ -181,16 +260,16 @@ function App() {
       <div className="workspace-label">WORKSPACE</div>
       <button className="workspace-switch"><span className="workspace-icon"><Landmark size={16} /></span><span className="workspace-name">Personal</span><ChevronDown size={15} /></button>
       <div className="nav-label">OVERVIEW</div>
-      <nav className="main-nav"><a className="nav-item active" href="#home"><Activity size={17} />Overview</a><button className="nav-item" onClick={() => setTransferOpen(true)}><ArrowLeftRight size={17} />Transfers<span className="nav-soon">NEW</span></button>{session.user.systemUser && <button className="nav-item" onClick={() => { setError(""); setFundingOpen(true); }}><Banknote size={17} />Fund account</button>}</nav>
+      <nav className="main-nav"><a className="nav-item active" href="#home"><Activity size={17} />Overview</a><button className="nav-item" onClick={() => setTransferOpen(true)}><ArrowLeftRight size={17} />Transfers<span className="nav-soon">NEW</span></button><button className="nav-item" onClick={() => { setError(""); setAvatarPreview(""); setRemoveAvatar(false); setProfileOpen(true); }}><UserRound size={17}/>Profile</button>{session.user.systemUser && <button className="nav-item" onClick={() => { setError(""); setFundingOpen(true); }}><Banknote size={17} />Fund account</button>}</nav>
       <div className="sidebar-bottom"><div className="help-card"><div className="help-icon"><CircleHelp size={17} /></div><strong>Need a hand?</strong><span>Your money, carefully tracked.</span><button onClick={() => setNotice("Balances are calculated from your account ledger.")}>Learn how it works <ArrowRight size={13} /></button></div>
-        <button className="profile-button" onClick={logout}><span className="avatar">{session.user.name.slice(0, 1).toUpperCase()}</span><span className="profile-info"><strong>{session.user.name}</strong><small>{session.user.email}</small></span><LogOut size={16} className="logout-icon" /></button></div>
+        <button className="profile-button" onClick={logout}><span className="avatar">{avatar ? <img src={avatar} alt=""/> : displayName.slice(0, 1).toUpperCase()}</span><span className="profile-info"><strong>{displayName}</strong><small>{session.user.email}</small></span><LogOut size={16} className="logout-icon" /></button></div>
     </aside>
 
     <main className="main-content" id="home">
-      <header className="topbar"><div className="breadcrumb">Workspace <span>/</span> <strong>Overview</strong></div><div className="topbar-right"><span className="secure-label"><span></span>Secure session</span><button className="icon-button" title="Refresh balances" onClick={() => refreshAccounts(session.token).catch((reason: Error) => setError(reason.message))}><RefreshCw size={16} /></button><div className="top-avatar">{session.user.name.slice(0, 1).toUpperCase()}</div></div></header>
+      <header className="topbar"><div className="breadcrumb">Workspace <span>/</span> <strong>Overview</strong></div><div className="topbar-right"><span className="secure-label"><span></span>Secure session</span><button className="icon-button" title="Refresh balances" onClick={() => refreshAccounts(session.token).catch((reason: Error) => setError(reason.message))}><RefreshCw size={16} /></button><button className="top-avatar" onClick={() => { setError(""); setAvatarPreview(""); setRemoveAvatar(false); setProfileOpen(true); }} aria-label="Open profile">{avatar ? <img src={avatar} alt=""/> : displayName.slice(0, 1).toUpperCase()}</button></div></header>
 
       <div className="page-content">
-        <section className="welcome-row"><div><div className="eyebrow"><Sparkles size={13} /> YOUR FINANCIAL OVERVIEW</div><h1>Good to see you, {session.user.name.split(" ")[0]}<span className="heading-period">.</span></h1><p>Here’s what’s happening with your money today.</p></div><div className="date-pill"><span className="date-dot"></span>Live account data</div></section>
+        <section className="welcome-row"><div><div className="eyebrow"><Sparkles size={13} /> YOUR FINANCIAL OVERVIEW</div><h1>Good to see you, {displayName.split(" ")[0]}<span className="heading-period">.</span></h1><p>Here’s what’s happening with your money today.</p></div><div className="date-pill"><span className="date-dot"></span>Live account data</div></section>
         {error && <div className="alert error-alert"><X size={17} /><span>{error}{/timeout|fetch|network/i.test(error) && <small>The hosted API may be waking up. Please try again in a few seconds.</small>}</span><button onClick={() => setError("")} aria-label="Dismiss"><X size={15} /></button></div>}
         {notice && <div className="alert success-alert"><Check size={17} /><span>{notice}</span><button onClick={() => setNotice("")} aria-label="Dismiss"><X size={15} /></button></div>}
 
@@ -211,10 +290,11 @@ function App() {
 
         <section className="history-panel panel">
           <div className="history-heading">
-            <div><div className="section-overline">ACCOUNT ACTIVITY</div><h2>Transactions <span className="count-badge">{historyLoading ? "…" : history.length}</span></h2></div>
+            <div className="history-title"><div><div className="section-overline">ACCOUNT ACTIVITY</div><h2>Transactions <span className="count-badge">{historyLoading ? "…" : history.length}</span></h2></div><button className="button button-dark button-small statement-button" onClick={downloadStatement} disabled={busy}><Download size={14}/>{busy ? "Preparing…" : "Download PDF"}</button></div>
             <div className="history-filters">
               <label><span>ACCOUNT</span><select value={historyAccount} onChange={(event) => { setHistoryAccount(event.target.value); setHistoryPage(1); }}><option value="all">All accounts</option>{accounts.map((account) => <option key={account._id} value={account._id}>{account.currency} · {account._id.slice(-6).toUpperCase()}</option>)}</select></label>
               <label><span>TYPE</span><select value={historyDirection} onChange={(event) => { setHistoryDirection(event.target.value as "all" | "sent" | "received"); setHistoryPage(1); }}><option value="all">All activity</option><option value="sent">Money sent</option><option value="received">Money received</option></select></label>
+              <label><span>CATEGORY</span><select value={historyCategory} onChange={(event) => { setHistoryCategory(event.target.value); setHistoryPage(1); }}><option value="all">All categories</option>{[...transactionCategories, "INITIAL_FUNDING"].map((category) => <option key={category} value={category}>{categoryLabel(category)}</option>)}</select></label>
               <label><span>PERIOD</span><select value={historyPeriod} onChange={(event) => { setHistoryPeriod(event.target.value); setHistoryPage(1); }}><option value="30">Last 30 days</option><option value="90">Last 90 days</option><option value="365">Last year</option><option value="all">All time</option></select></label>
             </div>
           </div>
@@ -223,7 +303,7 @@ function App() {
               <span className={`history-icon ${transaction.direction}`}>
                 {transaction.direction === "sent" ? <ArrowUpRight size={17}/> : <ArrowDownLeft size={17}/>}
               </span>
-              <span className="history-description"><strong>{transaction.direction === "sent" ? "Money sent" : "Money received"}</strong><small>{formatTimestamp(transaction.createdAt)} · {transaction.direction === "sent" ? "To" : "From"} account ···{transaction.counterpartyAccount.slice(-6).toUpperCase()}</small></span>
+              <span className="history-description"><strong>{transaction.direction === "sent" ? "Money sent" : "Money received"} <span className="history-category">{categoryLabel(transaction.category || "TRANSFER")}</span></strong><small>{formatTimestamp(transaction.createdAt)}{transaction.reason ? ` · ${transaction.reason}` : ""} · {transaction.direction === "sent" ? "To" : "From"} account ···{transaction.counterpartyAccount.slice(-6).toUpperCase()}</small></span>
               <span className={`transaction-status ${transaction.status.toLowerCase()}`}>{transaction.status.toLowerCase()}</span>
               <strong className={`transaction-amount ${transaction.direction}`}>{transaction.direction === "sent" ? "−" : "+"}{money(transaction.amount)}</strong>
             </div>)}
@@ -236,13 +316,19 @@ function App() {
     </main>
 
     {showCreate && <Modal title="Create an account" onClose={() => setShowCreate(false)}><div className="modal-symbol"><Wallet size={21}/></div><h3>A fresh start for your money.</h3><p>Your new personal account will be created in Indian rupees (INR).</p><div className="modal-preview"><span><span className="account-status active"></span> Personal account</span><strong>INR ₹</strong></div><button className="button button-dark modal-submit" onClick={createAccount} disabled={busy}>{busy ? <LoaderCircle className="spin" size={16}/> : <Plus size={16}/>}Create INR account</button></Modal>}
-    {transferOpen && selected && <Modal title="Send a transfer" onClose={() => setTransferOpen(false)} wide><div className="transfer-modal-intro"><div className="modal-symbol mint-symbol"><ArrowUpRight size={21}/></div><div><h3>Send money securely.</h3><p>Transfers are recorded as a balanced pair in your ledger.</p></div></div><form onSubmit={submitTransfer} className="transfer-form"><label>FROM ACCOUNT<div className="input-wrap select-wrap"><Landmark size={16}/><select value={selectedId} onChange={(event) => setSelectedId(event.target.value)}>{accounts.filter((account) => account.status === "ACTIVE").map((account) => <option key={account._id} value={account._id}>{account.currency} · {money(account.balance, account.currency)}</option>)}</select><ChevronDown size={15}/></div></label><label>RECIPIENT ACCOUNT ID<div className="input-wrap"><CreditCard size={16}/><input name="recipient" required minLength={12} placeholder="Paste the recipient’s account ID" autoComplete="off"/></div><small className="field-help">Ask the recipient to share their account ID.</small></label><label>AMOUNT<div className="amount-input input-wrap"><span className="currency-prefix">₹</span><input name="amount" type="number" required min="0.01" step="0.01" max={Math.max(0, selected.balance)} placeholder="0.00"/><span className="currency-suffix">INR</span></div><small className="field-help">Available balance: {money(selected.balance, selected.currency)}</small></label><div className="transfer-disclosure"><ShieldCheck size={16}/><span>Your transfer is protected by an idempotency key and recorded in the ledger.</span></div><div className="modal-actions"><button type="button" className="button button-quiet" onClick={() => setTransferOpen(false)}>Cancel</button><button className="button button-dark" disabled={busy || !selected || selected.balance <= 0}>{busy ? <LoaderCircle className="spin" size={16}/> : <ArrowUpRight size={16}/>}Review and send</button></div></form></Modal>}
+    {transferOpen && selected && <Modal title="Send a transfer" onClose={() => setTransferOpen(false)} wide><div className="transfer-modal-intro"><div className="modal-symbol mint-symbol"><ArrowUpRight size={21}/></div><div><h3>Send money securely.</h3><p>Transfers are recorded as a balanced pair in your ledger.</p></div></div><form onSubmit={submitTransfer} className="transfer-form"><label>FROM ACCOUNT<div className="input-wrap select-wrap"><Landmark size={16}/><select value={selectedId} onChange={(event) => setSelectedId(event.target.value)}>{accounts.filter((account) => account.status === "ACTIVE").map((account) => <option key={account._id} value={account._id}>{account.currency} · {money(account.balance, account.currency)}</option>)}</select><ChevronDown size={15}/></div></label><label>RECIPIENT ACCOUNT ID<div className="input-wrap"><CreditCard size={16}/><input name="recipient" required minLength={12} placeholder="Paste the recipient’s account ID" autoComplete="off"/></div><small className="field-help">Ask the recipient to share their account ID.</small></label><label>AMOUNT<div className="amount-input input-wrap"><span className="currency-prefix">₹</span><input name="amount" type="number" required min="0.01" step="0.01" max={Math.max(0, selected.balance)} placeholder="0.00"/><span className="currency-suffix">INR</span></div><small className="field-help">Available balance: {money(selected.balance, selected.currency)}</small></label><label>CATEGORY<div className="input-wrap select-wrap"><select name="category" defaultValue="TRANSFER">{transactionCategories.map((category) => <option key={category} value={category}>{categoryLabel(category)}</option>)}</select><ChevronDown size={15}/></div></label><label>REASON <span className="optional-label">OPTIONAL</span><div className="input-wrap"><input name="reason" maxLength={120} placeholder="What is this transfer for?"/></div></label><div className="transfer-disclosure"><ShieldCheck size={16}/><span>Your transfer is protected by an idempotency key and recorded in the ledger.</span></div><div className="modal-actions"><button type="button" className="button button-quiet" onClick={() => setTransferOpen(false)}>Cancel</button><button className="button button-dark" disabled={busy || !selected || selected.balance <= 0}>{busy ? <LoaderCircle className="spin" size={16}/> : <ArrowUpRight size={16}/>}Review and send</button></div></form></Modal>}
     {fundingOpen && session.user.systemUser && <Modal title="Fund a user account" onClose={() => setFundingOpen(false)} wide><div className="transfer-modal-intro"><div className="modal-symbol mint-symbol"><Banknote size={21}/></div><div><h3>Issue initial funds.</h3><p>This creates the matching system debit and user credit in the ledger.</p></div></div>{accounts.length === 0 ? <div className="funding-empty"><p>Create the system account first. The system account is the source for initial-funds transactions.</p><button className="button button-dark" onClick={async () => { setBusy(true); try { await api.createAccount(session.token); await refreshAccounts(session.token); setNotice("System source account created."); setFundingOpen(false); } catch (reason) { setError((reason as Error).message); } finally { setBusy(false); } }} disabled={busy}>{busy ? <LoaderCircle className="spin" size={16}/> : <Plus size={16}/>}Create system source account</button></div> : <form onSubmit={submitFunding} className="transfer-form"><label>NEW USER ACCOUNT ID<div className="input-wrap"><CreditCard size={16}/><input name="recipient" required minLength={12} placeholder="Paste the new account’s ID" autoComplete="off"/></div><small className="field-help">Create the user account first, then copy its account ID.</small></label><label>INITIAL AMOUNT<div className="amount-input input-wrap"><span className="currency-prefix">₹</span><input name="amount" type="number" required min="0.01" step="0.01" placeholder="0.00"/><span className="currency-suffix">INR</span></div></label><div className="transfer-disclosure"><ShieldCheck size={16}/><span>Only a system-user login can use this endpoint. The backend checks this permission too.</span></div><div className="modal-actions"><button type="button" className="button button-quiet" onClick={() => setFundingOpen(false)}>Cancel</button><button className="button button-dark" disabled={busy}>{busy ? <LoaderCircle className="spin" size={16}/> : <Banknote size={16}/>}Issue initial funds</button></div></form>}</Modal>}
+    {profileOpen && <Modal title="Profile settings" onClose={() => setProfileOpen(false)} wide><form className="profile-form" onSubmit={saveProfile}><div className="profile-card"><div className="profile-photo">{avatarPreview || (!removeAvatar && avatar) ? <img src={avatarPreview || avatar} alt="Profile"/> : displayName.slice(0, 1).toUpperCase()}</div><div className="profile-photo-actions"><strong>Profile photo</strong><small>PNG, JPEG, or WebP · up to 256 KB</small><div><label className="button button-quiet photo-upload">Choose image<input type="file" accept="image/png,image/jpeg,image/webp" onChange={(event) => { setRemoveAvatar(false); selectAvatar(event.target.files?.[0]); }}/></label>{(avatar || avatarPreview) && <button type="button" className="remove-photo" onClick={() => { setAvatarPreview(""); setRemoveAvatar(true); }}>Remove</button>}</div></div></div><div className="profile-id-card"><span>YOUR LEDGER ID</span><strong>{profile?.ledgerId || session.user.ledgerId || "Assigning…"}</strong><small>Share this ID to identify your profile.</small></div><label>FULL NAME<div className="input-wrap"><input name="name" required minLength={2} maxLength={80} defaultValue={profile?.name || session.user.name}/></div></label><label>EMAIL ADDRESS<div className="input-wrap"><input value={profile?.email || session.user.email} readOnly/></div></label><label>PHONE NUMBER <span className="optional-label">OPTIONAL</span><div className="input-wrap"><input name="phone" type="tel" maxLength={30} placeholder="Add a phone number" defaultValue={profile?.phone || ""}/></div></label><label>ADDRESS <span className="optional-label">OPTIONAL</span><div className="input-wrap"><input name="address" maxLength={200} placeholder="Add your address" defaultValue={profile?.address || ""}/></div></label><div className="profile-status"><strong>ACCOUNT STATUS</strong><div>{accounts.length ? accounts.map((account) => <span key={account._id}><i className={`account-status ${account.status.toLowerCase()}`}/>{account.currency} · {account.status.toLowerCase()}</span>) : <small>No accounts yet</small>}</div></div><div className="modal-actions"><button type="button" className="button button-quiet" onClick={() => setProfileOpen(false)}>Cancel</button><button className="button button-dark" disabled={busy}>{busy ? <LoaderCircle className="spin" size={16}/> : <Check size={16}/>}Save profile</button></div></form></Modal>}
   </div>;
 }
 
 function formatTimestamp(value: string) {
   return new Intl.DateTimeFormat("en-IN", { dateStyle: "medium", timeStyle: "short" }).format(new Date(value));
+}
+
+function categoryLabel(value: string | null | undefined) {
+  if (!value) value = "TRANSFER";
+  return value.toLowerCase().split("_").map((part) => part.charAt(0).toUpperCase() + part.slice(1)).join(" ");
 }
 
 function AuthScreen({ mode, setMode, resetToken, onSubmit, busy, error, notice }: { mode: AuthMode; setMode: (mode: AuthMode) => void; resetToken: string; onSubmit: (event: FormEvent<HTMLFormElement>) => void; busy: boolean; error: string; notice: string }) {
