@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { Activity, ArrowDownLeft, ArrowLeftRight, ArrowRight, ArrowUpRight, BadgeCheck, Banknote, Check, ChevronDown, ChevronLeft, ChevronRight, CircleHelp, Command, Copy, CreditCard, Download, Fingerprint, Landmark, LoaderCircle, LogOut, Plus, RefreshCw, ShieldCheck, Sparkles, UserRound, Wallet, X } from "lucide-react";
 import { Account, AccountWithBalance, api, money, TransactionCategory, TransactionHistoryItem, transactionCategories, User } from "./api";
+import LandingPage from "./LandingPage";
 
 type Session = { user: User; token: string };
 type AuthMode = "login" | "register" | "forgot" | "reset";
 const SESSION_KEY = "ledger-session";
 const initialSession: Session | null = (() => { try { return JSON.parse(localStorage.getItem(SESSION_KEY) || "null"); } catch { return null; } })();
+const resetLinkAtLoad = new URLSearchParams(window.location.search).has("token");
 
 function App() {
   const [session, setSession] = useState<Session | null>(initialSession);
@@ -15,6 +17,7 @@ function App() {
   const [loading, setLoading] = useState(Boolean(initialSession));
   const [resetToken, setResetToken] = useState(() => new URLSearchParams(window.location.search).get("token") || "");
   const [authMode, setAuthMode] = useState<AuthMode>(() => new URLSearchParams(window.location.search).has("token") ? "reset" : "login");
+  const [showLanding, setShowLanding] = useState(() => !initialSession && !resetLinkAtLoad);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [authNotice, setAuthNotice] = useState("");
@@ -187,6 +190,7 @@ function App() {
   async function logout() {
     if (session) { try { await api.logout(session.token); } catch { /* Expired sessions can still be cleared locally. */ } }
     localStorage.removeItem(SESSION_KEY); setSession(null); setAccounts([]); setError(""); setNotice("");
+    setShowLanding(true);
   }
 
   async function copyId(id: string) {
@@ -252,7 +256,10 @@ function App() {
     finally { setBusy(false); }
   }
 
-  if (!session || resetToken) return <AuthScreen mode={authMode} setMode={(mode) => { setAuthMode(mode); setError(""); setAuthNotice(""); }} resetToken={resetToken} onSubmit={authenticate} busy={busy} error={error} notice={authNotice} />;
+  if (!session || resetToken) {
+    if (showLanding && !resetToken) return <LandingPage onLogin={() => { setAuthMode("login"); setShowLanding(false); setError(""); setAuthNotice(""); }} onCreateAccount={() => { setAuthMode("register"); setShowLanding(false); setError(""); setAuthNotice(""); }} />;
+    return <AuthScreen mode={authMode} setMode={(mode) => { setAuthMode(mode); setError(""); setAuthNotice(""); }} resetToken={resetToken} onSubmit={authenticate} busy={busy} error={error} notice={authNotice} onBackToHome={() => setShowLanding(true)} />;
+  }
 
   return <div className="app-shell">
     <aside className="sidebar">
@@ -331,10 +338,10 @@ function categoryLabel(value: string | null | undefined) {
   return value.toLowerCase().split("_").map((part) => part.charAt(0).toUpperCase() + part.slice(1)).join(" ");
 }
 
-function AuthScreen({ mode, setMode, resetToken, onSubmit, busy, error, notice }: { mode: AuthMode; setMode: (mode: AuthMode) => void; resetToken: string; onSubmit: (event: FormEvent<HTMLFormElement>) => void; busy: boolean; error: string; notice: string }) {
+function AuthScreen({ mode, setMode, resetToken, onSubmit, busy, error, notice, onBackToHome }: { mode: AuthMode; setMode: (mode: AuthMode) => void; resetToken: string; onSubmit: (event: FormEvent<HTMLFormElement>) => void; busy: boolean; error: string; notice: string; onBackToHome: () => void }) {
   const title = mode === "login" ? "Welcome back." : mode === "register" ? "Let’s get you started." : mode === "forgot" ? "Reset your password." : "Choose a new password.";
   const subtitle = mode === "login" ? "Sign in to pick up where you left off." : mode === "register" ? "Create your account to get a clearer view of your money." : mode === "forgot" ? "Enter your account email and we’ll send a secure reset link." : "Choose a new password for your Ledger account.";
-  return <div className="auth-shell"><aside className="auth-story"><a className="brand auth-brand" href="#"><span className="brand-mark"><Command size={19}/></span><span>ledger<span className="brand-dot">.</span></span></a><div className="story-content"><span className="story-pill"><span></span> A clearer view of your money</span><h1>Good money habits<br/>start with a <span>clear view.</span></h1><p>One thoughtful place to see your accounts, understand your balance, and move money with confidence.</p><div className="story-visual"><div className="visual-card"><div className="visual-top"><span>YOUR TOTAL BALANCE</span><span className="visual-eye">•••</span></div><strong>₹ 2,48,500<span>.00</span></strong><div className="visual-chart"><svg viewBox="0 0 400 90" preserveAspectRatio="none"><defs><linearGradient id="authFade" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stopColor="#9ee6be" stopOpacity=".27"/><stop offset="1" stopColor="#9ee6be" stopOpacity="0"/></linearGradient></defs><path d="M0 68 C35 64 48 48 82 56 S127 43 158 50 197 23 226 40 270 56 301 31 342 33 400 12 V90 H0Z" fill="url(#authFade)"/><path d="M0 68 C35 64 48 48 82 56 S127 43 158 50 197 23 226 40 270 56 301 31 342 33 400 12" fill="none" stroke="#9ee6be" strokeWidth="2"/></svg></div><div className="visual-foot"><span><i></i> +12.8% <small>this month</small></span><span className="visual-foot-label">LEDGER VERIFIED <BadgeCheck size={13}/></span></div></div><span className="visual-float float-shield"><ShieldCheck size={19}/></span><span className="visual-float float-wallet"><Wallet size={18}/></span></div></div><div className="story-foot"><span>MADE FOR CLARITY</span><span>SECURE BY DESIGN <span className="tiny-dot">•</span> BUILT ON A REAL LEDGER</span></div></aside>
+  return <div className="auth-shell"><aside className="auth-story"><a className="brand auth-brand" href="#home" onClick={(event) => { event.preventDefault(); onBackToHome(); }}><span className="brand-mark"><Command size={19}/></span><span>ledger<span className="brand-dot">.</span></span></a><div className="story-content"><span className="story-pill"><span></span> A clearer view of your money</span><h1>Good money habits<br/>start with a <span>clear view.</span></h1><p>One thoughtful place to see your accounts, understand your balance, and move money with confidence.</p><div className="story-visual"><div className="visual-card"><div className="visual-top"><span>YOUR TOTAL BALANCE</span><span className="visual-eye">•••</span></div><strong>₹ 2,48,500<span>.00</span></strong><div className="visual-chart"><svg viewBox="0 0 400 90" preserveAspectRatio="none"><defs><linearGradient id="authFade" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stopColor="#9ee6be" stopOpacity=".27"/><stop offset="1" stopColor="#9ee6be" stopOpacity="0"/></linearGradient></defs><path d="M0 68 C35 64 48 48 82 56 S127 43 158 50 197 23 226 40 270 56 301 31 342 33 400 12 V90 H0Z" fill="url(#authFade)"/><path d="M0 68 C35 64 48 48 82 56 S127 43 158 50 197 23 226 40 270 56 301 31 342 33 400 12" fill="none" stroke="#9ee6be" strokeWidth="2"/></svg></div><div className="visual-foot"><span><i></i> +12.8% <small>this month</small></span><span className="visual-foot-label">LEDGER VERIFIED <BadgeCheck size={13}/></span></div></div><span className="visual-float float-shield"><ShieldCheck size={19}/></span><span className="visual-float float-wallet"><Wallet size={18}/></span></div></div><div className="story-foot"><span>MADE FOR CLARITY</span><span>SECURE BY DESIGN <span className="tiny-dot">•</span> BUILT ON A REAL LEDGER</span></div></aside>
     <main className="auth-main"><div className="auth-top-note">{mode === "login" || mode === "register" ? <>{mode === "login" ? "New around here?" : "Already have an account?"}<button onClick={() => setMode(mode === "login" ? "register" : "login")}>{mode === "login" ? "Create an account" : "Sign in"}<ArrowRight size={14}/></button></> : <button onClick={() => setMode("login")}><ArrowRight className="back-arrow" size={14}/> Back to sign in</button>}</div><div className="auth-form-container"><div className="auth-icon"><Landmark size={21}/></div><div className="auth-eyebrow">WELCOME TO LEDGER</div><h2>{title}</h2><p className="auth-subtitle">{subtitle}</p><form className="auth-form" onSubmit={onSubmit}>{mode === "register" && <label>FULL NAME<div className="input-wrap"><input name="name" required minLength={2} placeholder="How should we call you?" autoComplete="name"/></div></label>}{mode !== "reset" && <label>EMAIL ADDRESS<div className="input-wrap"><input name="email" required type="email" placeholder="you@example.com" autoComplete="email"/></div></label>}{(mode === "login" || mode === "register" || mode === "reset") && <label>{mode === "reset" ? "NEW PASSWORD" : "PASSWORD"}<div className="input-wrap"><input name="password" required minLength={8} type="password" placeholder="At least 8 characters" autoComplete={mode === "login" ? "current-password" : "new-password"}/></div></label>}{mode === "reset" && <label>CONFIRM NEW PASSWORD<div className="input-wrap"><input name="confirmPassword" required minLength={8} type="password" placeholder="Enter your new password again" autoComplete="new-password"/></div></label>}{mode === "login" && <button type="button" className="forgot-link" onClick={() => setMode("forgot")}>Forgot password?</button>}{mode === "reset" && !resetToken && <div className="auth-error"><X size={15}/>This reset link is incomplete. Request a new password reset link.</div>}{error && <div className="auth-error"><X size={15}/>{error}{/timeout|fetch|network/i.test(error) && <small>The hosted API may be waking up. Give it a moment, then try again.</small>}</div>}{notice && <div className="auth-notice"><Check size={15}/>{notice}</div>}<button type="submit" className="button button-dark auth-submit" disabled={busy || (mode === "reset" && !resetToken)}>{busy ? <LoaderCircle className="spin" size={17}/> : <>{mode === "login" ? "Sign in to Ledger" : mode === "register" ? "Create your account" : mode === "forgot" ? "Send reset link" : "Save new password"}<ArrowRight size={16}/></>}</button></form><div className="auth-secure"><ShieldCheck size={15}/><span>Your connection is encrypted and your balance is derived from a verified ledger.</span></div><div className="auth-divider"><span></span> BUILT ON TRANSPARENT BOOKKEEPING <span></span></div></div><div className="auth-bottom"><span>© {new Date().getFullYear()} Ledger Financial, Inc.</span><span>Privacy <i>·</i> Terms</span></div></main></div>;
 }
 
