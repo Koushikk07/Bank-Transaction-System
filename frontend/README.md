@@ -11,8 +11,12 @@ A React + TypeScript single-page app for the Backend Ledger API.
 
 The UI uses the hosted API by default. To use a local API, create `frontend/.env.local` with `VITE_API_URL=http://localhost:3000`.
 
-## Deploy
+## Deploy on Render
 
-Deploy `frontend` as a static site with build command `npm run build` and publish directory `dist`. Set `VITE_API_URL` to the public API URL in the frontend hosting settings. Set `FRONTEND_URL` on the API host to the deployed frontend origin (for example, `https://your-ledger-site.example`), then redeploy the API. Multiple frontend origins may be separated by commas.
+The repository root contains a `render.yaml` Blueprint for the frontend Static Site. In Render, choose **New + Blueprint**, connect this repository on the `main` branch, and apply the `ledger-frontend` service. It sets the root directory to `frontend`, builds with `npm ci && npm run build`, publishes `dist`, and supplies `VITE_API_URL` for the existing Render API.
+
+After the Static Site is created, copy its public `https://...onrender.com` URL. In the existing API Web Service, add that exact origin to `FRONTEND_URL` (keep any existing origins, separated by commas), save, and redeploy the API. The API uses this value for CORS and password-reset links. Do not add a trailing slash to the origin.
+
+You can also create a Static Site manually with root directory `frontend`, build command `npm ci && npm run build`, publish directory `dist`, and `VITE_API_URL=https://bank-transaction-system-4qad.onrender.com`.
 
 The frontend supports registration, login, password reset, editable user profiles with small uploaded profile photos, account creation, balance lookup, transfers with a reason and category, category-filtered transaction history, and downloadable PDF statements. Password reset emails use the first origin in `FRONTEND_URL`, so set it to your deployed frontend URL in production. Email delivery also requires the Gmail OAuth settings in the backend environment. A system-user login also gets a **Fund account** action for issuing initial funds to a newly created account. The backend independently verifies the system-user role for this protected endpoint. If you were already signed in before the role flag was added, sign out and back in after deploying the backend update.

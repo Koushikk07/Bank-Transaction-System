@@ -103,7 +103,7 @@ The result is an auditable, safe-by-design backend that I built to learn how dat
 | Authentication | JSON Web Tokens, bcryptjs, cookie-parser               |
 | Email          | Nodemailer with Gmail OAuth2                           |
 | API testing    | Postman                                                |
-| Hosting        | Render (API) and MongoDB Atlas (database)              |
+| Hosting        | Render (static frontend and API) and MongoDB Atlas     |
 
 ---
 
@@ -672,11 +672,10 @@ These are known gaps I plan to address:
 - **No automated tests yet.** Verification is manual through Postman.
 - **Concurrency edge case.** The balance check happens before the database session starts, so two simultaneous transfers from the same account could both pass the check. The fix is to do the check inside the session and force a write conflict.
 - **Idempotency payload mismatch.** Reusing a key with a different amount or receiver returns the original transaction instead of an error. Stricter systems reject this as a conflict.
-- **No counterparty search,** transaction categorization or CSV statement export yet.
+- **No counterparty search or CSV statement export yet.**
 - **No rate limiting or refresh tokens.**
 - **Cookie flags.** The token cookie does not yet set `httpOnly`, `secure` and `sameSite`.
 - **Emails on the hosted demo** may not send because of Render's free-tier SMTP block.
-- **No frontend.** The API is exercised through Postman and curl.
 
 ---
 
@@ -689,7 +688,7 @@ These are known gaps I plan to address:
 - [ ] Rate limiting and refresh tokens
 - [ ] Automated tests with Jest and Supertest
 - [ ] Swagger / OpenAPI documentation
-- [ ] React + TypeScript frontend
+- [x] React + TypeScript frontend with profiles, categorized transfers, statements and a public landing page
 - [ ] Switch email delivery to an HTTPS-based provider so it works on free hosting
 
 ---
